@@ -1,0 +1,4094 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using UnityEngine;
+
+namespace SuperBuccaneerS1A
+{
+    [DefaultExecutionOrder(10000)]
+    public sealed class Systems : MonoBehaviour
+    {
+        public class Gear
+        {
+            public Component station;
+            public Transform nativeWheel, visibleWheel, suspension;
+            public Quaternion wheelRest;
+            public Vector3 suspensionRest;
+            public bool suspensionInClip;
+            public float tireRadius;
+            // Spring/slider axis in the suspension's parent space (zero = aircraft up).
+            public Vector3 strutAxis;
+            [NonSerialized] public bool lost;
+        }
+        public class Trim
+        {
+            public Transform droop, trimTab;
+            public Vector3 droopAxis, tabAxis;
+            public Quaternion droopRest, tabRest;
+        }
+        public GameObject model;
+        public AnimationClip gearTrack, brakeTrack;
+        public Component brake, highLift, aircraft;
+        public Component[] jets, blownWings;
+        public class Actuator
+        {
+            public Transform hinge;
+            public Quaternion rest;
+            public float pitch, roll, yaw;
+            [NonSerialized] public float angle;
+        }
+        public Transform[] flapNormals;
+        public Quaternion[] flapNormalRest;
+        public ParticleSystem[] exhausts;
+        public Light landingLight;
+        public ParticleSystemRenderer landingLightBeam;
+        public Component[] massParts;
+        public Transform[] massCenters;
+        public float wingAreaPerSide = 15.8f;
+        // Use Unity references and built-in value types in the bundle. The game
+        // drops arrays of the custom binding classes during deserialization.
+        [SerializeField] Component[] gearStations;
+        [SerializeField] Transform[] nativeWheels, visibleWheels, suspensions;
+        [SerializeField] Quaternion[] wheelRestRotations;
+        [SerializeField] Vector3[] suspensionRestPositions;
+        [SerializeField] bool[] suspensionClipFlags;
+        [SerializeField] float[] tireRadii;
+        [SerializeField] Vector3[] strutAxes;
+        [SerializeField] Transform[] visibleGearRoots, gearStrutDoors;
+        float gearRetraction;
+        // Aileron authority schedule. Steady roll rate scales with deflection x true airspeed,
+        // so deflection is scaled by rollReferenceSpeed / airspeed and clamped.
+        // 0.5.5: 150 -> 70 m/s and min .28 -> .2 (with the FlyByWire roll retune in the builder); estimates until flown.
+        public float rollReferenceSpeed = 70f;
+        public float rollMaxScale = 1.333f;
+        public float rollMinScale = .2f;
+        public float dryThrust = 49000f;
+        Rigidbody airframe;
+        // Sliding canopies driven by each native Canopy.openAmount (hangar preview, jettison) and by a parked rule.
+        [SerializeField] Component[] canopies;
+        [SerializeField] Transform[] canopyNodes;
+        [SerializeField] Vector3[] canopyClosed, canopyOpen;
+        [SerializeField] Transform[] canopyParents;
+        [SerializeField] Transform canopyLatch;
+        [SerializeField] Quaternion canopyLatchRest;
+        const float CanopyLatchTravel = .12f, CanopyLatchDegrees = 48f;
+        public float parkedCanopyRate = .35f;
+        float parkedCanopy;
+        FieldInfo canopyOpenAmount;
+        // Static crew meshes follow the native pilots: hidden once that pilot has ejected or died.
+        [SerializeField] Component[] crew;
+        [SerializeField] Renderer[] crewRenderers;
+        FieldInfo pilotEjected, pilotDead;
+        // Afterburner: a vertical twin of each native (flat) flame mirrors its enabled state and material.
+        [SerializeField] Renderer[] flames, flameTwins;
+        // Extra canopy jettison thump anchored to the aircraft (the native one rides on the departing canopy).
+        bool[] canopyGone;
+        AudioSource thump;
+
+        // 0.11.14 crew capsule. The native cockpit part (Aircraft.cockpit, both Pilot.unitPart and both Canopy.attachedPart)
+        // is a welded sub-body of the forward fuselage hit hull, so the crew, the ejection origin and the native camera's
+        // "cockpit detached" follow that section. It has no collider of its own besides the two crew hit capsules.
+        [SerializeField] Component crewCapsule;
+        [SerializeField] Collider[] crewColliders;
+        [SerializeField] Vector3 crewCapsuleInertia = new Vector3(330f, 330f, 90f);
+        FieldInfo crewRb, crewDetached, partParentUnit;
+        Rigidbody crewBodyConfigured;
+        bool crewSeparationLogged;
+        public void ConfigureCrewCapsule(Component capsule, Collider[] colliders, Vector3 inertia)
+        {
+            crewCapsule = capsule; crewColliders = colliders; crewCapsuleInertia = inertia;
+        }
+
+        // 0.11.14 ejection clearance: the jettisoned canopies and the ejecting seats and crew never touch this aircraft.
+        // AeroPart.OnCollisionEnter turns every contact impulse into impact damage, and a depenetration kick also reaches
+        // the crew as G damage, so each such collider ignores every collider of the aircraft (attached, hull and debris).
+        readonly HashSet<Collider> ejectionIgnored = new HashSet<Collider>();
+        FieldInfo aircraftEjectedField, canopyCollider, dismountedSeat, seatColliderField;
+        PropertyInfo dismountedCockpit;
+        Type pilotDismountedType;
+        float ejectionWatchUntil = -1f;
+
+        public void ConfigureFlames(Renderer[] primary, Renderer[] twins) { flames = primary; flameTwins = twins; }
+
+        // 0.11.6: the first stage moved from 80 to 90 HP. The stage meshes are cumulative (Blender v.29): every opening
+        // of one stage is in the next, so a skin never looks repaired as HP falls. The wing-loss centre-skin scar is
+        // state 1, so it follows this value.
+        public const float LightSkinHP = 90f;
+        public const float DamagedSkinHP = 60f;
+        public const float SevereSkinHP = 30f;
+        public const float CriticalSkinHP = 15f;
+        [SerializeField] Component[] damageParts, damageAeroParts;
+        [SerializeField] Renderer[] intactSkins, lightSkins, damagedSkins, severeSkins, criticalSkins, wingLossSkins;
+        [SerializeField] int[] skinSection, damageAeroSection, wingLossTriggers;
+        [SerializeField] float[] damageAeroWeight;
+        FieldInfo damageHP, damageEffectiveness;
+        int[] previousDamageStates;
+        bool[] exposedNacelles;
+        bool fuselageWingDamage;
+        public const float BreakawayHP = 0f;
+        [SerializeField] Transform[] breakawayRoots;
+        [SerializeField] float[] breakawayMasses;
+        [SerializeField] Vector3[] breakawayLocalPos;
+        [SerializeField] Quaternion[] breakawayLocalRot;
+        [SerializeField] Vector3[] breakawayLocalScale;
+        [SerializeField] float coreDryMass = 3641f;
+        [SerializeField] int fuselageHitIndex = -1;
+        bool[] breakRequested, sectionLost, jointBroken;
+        int[] breakawayOrder;
+        bool breakawaysInitialized, unitInitHooked, lastSimplePhysics = true, massWasSimple = true, mirroringImpact;
+        FieldInfo sectionDetached, sectionId, sectionMass, lostArea, lostDrag;
+        FieldInfo partSimplePhysics, attachInfoField, attachDetached;
+        FieldInfo structuralThresholdField, aircraftSimplePhysics;
+        MethodInfo requestDetach, notifyParentDetached, breakAllJoints, triggerJointBreak, takeDamageMethod, clientDamageMethod;
+        PropertyInfo isServer, hasAuthority;
+        Type damageInfoType;
+        object persistentIdNone;
+        Collider[] selfHitColliders;
+        readonly List<Rigidbody> debrisBodies = new List<Rigidbody>();
+        // All skinned hinge covers, cached at init: after a section breaks off, its covers live under a
+        // debris body, so a later search of the attached aircraft would miss them (0.11.7 fix).
+        SkinnedMeshRenderer[] hingeCovers;
+
+        public void ConfigureDamage(Component[] parts, Renderer[] intact, Renderer[] light, Renderer[] damaged, Renderer[] severe, Renderer[] critical,
+                                    Renderer[] wingLoss, int[] wingTriggers, int[] owners, Component[] aero, int[] aeroOwners, float[] weights)
+        {
+            damageParts = parts;
+            intactSkins = intact;
+            lightSkins = light;
+            damagedSkins = damaged;
+            severeSkins = severe;
+            criticalSkins = critical;
+            wingLossSkins = wingLoss;
+            wingLossTriggers = wingTriggers;
+            skinSection = owners;
+            damageAeroParts = aero;
+            damageAeroSection = aeroOwners;
+            damageAeroWeight = weights;
+            previousDamageStates = null;
+        }
+
+        // 0.11.28 render cost. Parts that no ray from outside the intact aircraft reaches (Blender v.54 enclosure test over
+        // every gear, bay and airbrake pose) are drawn only once they can be seen: when a damage skin that encloses them
+        // shows a damage stage (or the exposed-engine skin), or when one of the sections around them, or their own, is lost.
+        // Flattened lists (no custom serializable classes): renderer i's skins are hiddenSkinList[hiddenSkinStart[i] ..
+        // hiddenSkinStart[i + 1]) as intactSkins indices, its sections hiddenSectionList[hiddenSectionStart[i] .. [i + 1])
+        // as damageParts indices. Not latched, so a repaired aircraft hides them again.
+        [SerializeField] Renderer[] hiddenInternals;
+        [SerializeField] int[] hiddenSkinStart, hiddenSkinList, hiddenSectionStart, hiddenSectionList;
+        int hiddenInternalsShown = -1;
+
+        public void ConfigureHiddenInternals(Renderer[] renderers, int[] skinStart, int[] skinList, int[] sectionStart, int[] sectionList)
+        {
+            hiddenInternals = renderers; hiddenSkinStart = skinStart; hiddenSkinList = skinList;
+            hiddenSectionStart = sectionStart; hiddenSectionList = sectionList;
+        }
+
+        public int HiddenInternalCount => hiddenInternals == null ? 0 : hiddenInternals.Length;
+
+        public bool HiddenInternalOpen(int i)
+        {
+            for (int k = hiddenSkinStart[i]; k < hiddenSkinStart[i + 1]; k++)
+            {
+                int skin = hiddenSkinList[k];
+                if (skin < 0 || intactSkins == null || skin >= intactSkins.Length) continue;
+                var s = intactSkins[skin];
+                if (s && !s.enabled) return true;
+                if (sectionLost != null && skinSection != null && skin < skinSection.Length && sectionLost[skinSection[skin]]) return true;
+            }
+            if (sectionLost != null)
+                for (int k = hiddenSectionStart[i]; k < hiddenSectionStart[i + 1]; k++)
+                {
+                    int section = hiddenSectionList[k];
+                    if (section >= 0 && section < sectionLost.Length && sectionLost[section]) return true;
+                }
+            return false;
+        }
+
+        public void UpdateHiddenInternals()
+        {
+            if (hiddenInternals == null || hiddenSkinStart == null || hiddenSectionStart == null ||
+                hiddenSkinStart.Length != hiddenInternals.Length + 1 || hiddenSectionStart.Length != hiddenInternals.Length + 1) return;
+            int shown = 0;
+            for (int i = 0; i < hiddenInternals.Length; i++)
+            {
+                var r = hiddenInternals[i];
+                if (!r) continue;
+                bool open = HiddenInternalOpen(i);
+                if (r.enabled != open) r.enabled = open;
+                if (open) shown++;
+            }
+            if (shown != hiddenInternalsShown)
+            {
+                Debug.Log($"[Buccaneer] hidden internals: {shown} of {hiddenInternals.Length} shown{(hiddenInternalsShown < 0 ? " at spawn" : "")}.");
+                hiddenInternalsShown = shown;
+            }
+        }
+
+        public void ConfigureBreakaways(Transform[] roots, float[] masses)
+        {
+            breakawayRoots = roots;
+            breakawayMasses = masses;
+        }
+
+        public void ConfigureBreakawayPoses(Vector3[] localPos, Quaternion[] localRot, Vector3[] localScale,
+                                            float dryCoreMass, int fuselageIndex)
+        {
+            breakawayLocalPos = localPos;
+            breakawayLocalRot = localRot;
+            breakawayLocalScale = localScale;
+            coreDryMass = dryCoreMass;
+            fuselageHitIndex = fuselageIndex;
+        }
+
+        void IgnoreSelfHullCollisions()
+        {
+            if (damageParts == null || damageParts.Length == 0) return;
+            var cols = new List<Collider>(damageParts.Length);
+            for (int i = 0; i < damageParts.Length; i++)
+            {
+                var p = damageParts[i];
+                if (!p) continue;
+                var c = p.GetComponent<Collider>();
+                if (c && c.enabled) cols.Add(c);
+            }
+            selfHitColliders = cols.ToArray();
+            for (int i = 0; i < selfHitColliders.Length; i++)
+                for (int j = i + 1; j < selfHitColliders.Length; j++)
+                    Physics.IgnoreCollision(selfHitColliders[i], selfHitColliders[j], true);
+        }
+
+        void BindJointBroken<T>(Component part, EventInfo ev, int index)
+        {
+            Action<T> handler = _ =>
+            {
+                if (jointBroken != null && index >= 0 && index < jointBroken.Length)
+                    jointBroken[index] = true;
+            };
+            ev.GetAddMethod(true).Invoke(part, new object[] { handler });
+        }
+
+        void BindCoreImpact<T>(Component corePart, EventInfo ev, FieldInfo impactField)
+        {
+            Action<T> handler = data =>
+            {
+                NoteCoreDamage(data);
+                if (impactField != null && impactField.GetValue(data) is float dmg && dmg > 0f)
+                    MirrorCoreImpactToFuselage(dmg);
+            };
+            ev.GetAddMethod(true).Invoke(corePart, new object[] { handler });
+        }
+
+        void MirrorCoreImpactToFuselage(float impactDamage)
+        {
+            if (mirroringImpact || !aircraft || damageParts == null ||
+                fuselageHitIndex < 0 || fuselageHitIndex >= damageParts.Length) return;
+            var fuselagePart = damageParts[fuselageHitIndex];
+            if (!fuselagePart) return;
+            if (remote != null && remote.GetValue(aircraft) is bool isRemote && isRemote) return;
+            mirroringImpact = true;
+            try
+            {
+                bool server = isServer != null && isServer.GetValue(aircraft, null) is bool s && s;
+                if (server && takeDamageMethod != null)
+                {
+                    takeDamageMethod.Invoke(fuselagePart, new object[] { 0f, 0f, 1f, 0f, impactDamage, persistentIdNone });
+                }
+                else if (clientDamageMethod != null && damageInfoType != null && sectionId != null)
+                {
+                    var info = Activator.CreateInstance(damageInfoType, new object[] { 0f, 0f, 0f, impactDamage });
+                    clientDamageMethod.Invoke(aircraft, new object[] { sectionId.GetValue(fuselagePart), info });
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[Buccaneer] Failed to mirror core impact onto fuselage hit hull: " + e.Message);
+            }
+            finally { mirroringImpact = false; }
+        }
+
+        void HookUnitInitialize()
+        {
+            if (unitInitHooked || !aircraft) return;
+            unitInitHooked = true;
+            try
+            {
+                var initEvent = aircraft.GetType().GetEvent("onInitialize", Fields);
+                if (initEvent != null)
+                {
+                    Action onInit = OnUnitInitialized;
+                    initEvent.GetAddMethod(true).Invoke(aircraft, new object[] { onInit });
+                }
+                else
+                {
+                    var initField = Field(aircraft, "onInitialize");
+                    if (initField != null && initField.FieldType == typeof(Action))
+                    {
+                        var existing = initField.GetValue(aircraft) as Action;
+                        initField.SetValue(aircraft, existing + (Action)OnUnitInitialized);
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[Buccaneer] Could not hook Unit.onInitialize: " + e.Message);
+            }
+        }
+
+        void OnUnitInitialized()
+        {
+            InitBreakaways();
+            IgnoreSelfHullCollisions();
+            IgnoreCrewCollisions();
+            HoldPreview();
+            if (previewHeld) { FreezePreviewBodies(); return; }
+            SyncAirframeMass(true);
+        }
+
+        static int TransformDepth(Transform t)
+        {
+            int d = 0;
+            while (t && t.parent) { d++; t = t.parent; }
+            return d;
+        }
+
+        void InitBreakaways()
+        {
+            if (breakawaysInitialized) return;
+            if (damageParts == null || damageParts.Length == 0 || !aircraft) return;
+            breakawaysInitialized = true;
+            IgnoreSelfHullCollisions();
+            hingeCovers = GetComponentsInChildren<SkinnedMeshRenderer>(true)
+                .Where(r => r.name.EndsWith(" hinge cover", StringComparison.Ordinal)).ToArray();
+            if (breakawayRoots == null || breakawayRoots.Length != damageParts.Length) return;
+
+            breakRequested = new bool[damageParts.Length];
+            sectionLost = new bool[damageParts.Length];
+            jointBroken = new bool[damageParts.Length];
+            breakawayOrder = Enumerable.Range(0, damageParts.Length)
+                .OrderBy(i => breakawayRoots[i] ? TransformDepth(breakawayRoots[i]) : int.MaxValue)
+                .ToArray();
+
+            var part = damageParts[0];
+            attachInfoField = Field(part, "attachInfo");
+            if (attachInfoField == null) return;
+            var unitPart = attachInfoField.DeclaringType;
+            attachDetached = attachInfoField.FieldType.GetField("detachedFromParentPart", Fields);
+            sectionDetached = Field(part, "detachedFromUnit");
+            sectionId = Field(part, "id");
+            sectionMass = Field(part, "mass");
+            partSimplePhysics = Field(part, "simplePhysics");
+            structuralThresholdField = Field(part, "structuralThreshold");
+            notifyParentDetached = unitPart.GetMethod("UnitPart_OnParentDetached", Fields);
+            breakAllJoints = part.GetType().GetMethod("BreakAllJoints", Fields);
+            triggerJointBreak = unitPart.GetMethod("OnJointBreak", Fields);
+            takeDamageMethod = unitPart.GetMethod("TakeDamage", Fields);
+            if (takeDamageMethod != null)
+            {
+                var pType = takeDamageMethod.GetParameters()[5].ParameterType;
+                persistentIdNone = pType.GetProperty("None", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(null)
+                                   ?? Activator.CreateInstance(pType);
+            }
+            requestDetach = aircraft.GetType().GetMethod("DetachPart", Fields);
+            clientDamageMethod = aircraft.GetType().GetMethods(Fields)
+                .FirstOrDefault(m => m.Name == "Damage" && m.GetParameters().Length == 2 && m.GetParameters()[0].ParameterType == typeof(byte));
+            if (clientDamageMethod != null)
+                damageInfoType = clientDamageMethod.GetParameters()[1].ParameterType;
+            isServer = aircraft.GetType().GetProperty("IsServer", Fields);
+            hasAuthority = aircraft.GetType().GetProperty("HasAuthority", Fields);
+            aircraftSimplePhysics = Field(aircraft, "simplePhysics");
+
+            var jointBrokenEvent = unitPart.GetEvent("onJointBroken", Fields);
+            if (jointBrokenEvent != null)
+            {
+                var argType = jointBrokenEvent.EventHandlerType.GetGenericArguments()[0];
+                var bindJoint = typeof(Systems).GetMethod("BindJointBroken", BindingFlags.Instance | BindingFlags.NonPublic)
+                    .MakeGenericMethod(argType);
+                for (int i = 0; i < damageParts.Length; i++)
+                {
+                    if (!breakawayRoots[i] || !damageParts[i]) continue;
+                    bindJoint.Invoke(this, new object[] { damageParts[i], jointBrokenEvent, i });
+                }
+            }
+
+            var core = GetComponent(unitPart);
+            var applyEvent = unitPart.GetEvent("onApplyDamage", Fields);
+            if (core && applyEvent != null && fuselageHitIndex >= 0 && fuselageHitIndex < damageParts.Length)
+            {
+                var argType = applyEvent.EventHandlerType.GetGenericArguments()[0];
+                var impactField = argType.GetField("impactDamage", Fields);
+                var bindImpact = typeof(Systems).GetMethod("BindCoreImpact", BindingFlags.Instance | BindingFlags.NonPublic)
+                    .MakeGenericMethod(argType);
+                bindImpact.Invoke(this, new object[] { core, applyEvent, impactField });
+            }
+        }
+
+        void Start()
+        {
+            InitBreakaways();
+            if (Application.isPlaying) InitEffectAnchors();
+        }
+
+        // 0.11.23: stock damage effects (UnitPart.SpawnFragments' fragments, FuelTank fires) are instantiated as direct
+        // children of the hit hull. The hulls are FBX nodes at world scale 100, and the effects scale Local (parent scale
+        // ignored), so they look right while attached. DamageParticles.ParentObjectCulled later moves them to
+        // Datum.origin with worldPositionStays, which turns their local scale into 100: debris shards tens of metres
+        // across. Each scaled hull gets a unit-world-scale anchor that adopts those effects as they appear.
+        void InitEffectAnchors()
+        {
+            if (damageParts == null || !aircraft) return;
+            var particlesType = aircraft.GetType().Assembly.GetType("DamageParticles", false);
+            if (particlesType == null)
+            {
+                Debug.LogWarning("[Buccaneer] damage effects: DamageParticles type not found; effect scale fix inactive.");
+                return;
+            }
+            int anchors = 0;
+            float hullScale = 0f;
+            foreach (var part in damageParts)
+            {
+                if (!part || part.transform == transform) continue;
+                var anchor = UnitScaleEffectAnchor.Attach(part.transform, particlesType);
+                if (!anchor) continue;
+                anchors++;
+                hullScale = Mathf.Max(hullScale, part.transform.lossyScale.x);
+            }
+            Debug.Log($"[Buccaneer] damage effects: {anchors} unit-scale anchors on scaled hit hulls (hull scale {hullScale:F1}).");
+        }
+
+        void UpdateBreakaways()
+        {
+            if (sectionLost == null || damageHP == null || breakawayOrder == null || previewHeld) return;
+            bool server = isServer != null && isServer.GetValue(aircraft, null) is bool srv && srv;
+            bool authority = hasAuthority != null && hasAuthority.GetValue(aircraft, null) is bool auth && auth;
+            bool canBreak = server || authority;
+            var airframeBody = GetComponent<Rigidbody>();
+            if (debrisBodies.Count > 0) HideSplitHingeCovers();
+
+            for (int k = 0; k < breakawayOrder.Length; k++)
+            {
+                int i = breakawayOrder[k];
+                var part = damageParts[i];
+                var visual = breakawayRoots[i];
+                if (!part || !visual || sectionLost[i]) continue;
+                if (part.transform.parent == null && part.TryGetComponent<Rigidbody>(out var debris) &&
+                    sectionDetached.GetValue(part) is bool detachedPart && detachedPart)
+                {
+                    AdoptBrokenSection(i, debris);
+                    continue;
+                }
+                if (!canBreak || requestDetach == null || breakRequested[i]) continue;
+
+                bool isSimple = partSimplePhysics == null || (partSimplePhysics.GetValue(part) is bool sp && sp);
+                bool jointsGone = !isSimple && jointBroken[i] && !part.GetComponent<Joint>();
+                float threshold = Read(structuralThresholdField, part, BreakawayHP);
+                float hp = Read(damageHP, part, 100f);
+                bool hpFailed = hp <= threshold;
+                // Native CheckAttachment owns position-based separation.
+                if (!jointsGone && !hpFailed) continue;
+
+                breakRequested[i] = true;
+                if (!isSimple && hpFailed && !jointsGone)
+                {
+                    breakAllJoints?.Invoke(part, null);
+                    triggerJointBreak?.Invoke(part, new object[] { 0f });
+                }
+                object info = attachInfoField.GetValue(part);
+                if (info != null && attachDetached != null)
+                    attachDetached.SetValue(info, true);
+
+                var vel = part.TryGetComponent<Rigidbody>(out var partRb)
+                    ? partRb.velocity
+                    : (airframeBody ? airframeBody.GetPointVelocity(part.transform.position) : Vector3.zero);
+                var rel = airframeBody ? part.transform.position - airframeBody.position : Vector3.zero;
+                Debug.Log($"[Buccaneer] {part.name} detaching ({(jointsGone ? "joints broken" : "structural HP")}, HP {hp:F1}).");
+                requestDetach.Invoke(aircraft, new object[] { sectionId.GetValue(part), vel, rel });
+
+                if (part.transform.parent == null && part.TryGetComponent<Rigidbody>(out var nowDebris) &&
+                    sectionDetached.GetValue(part) is bool nowDetached && nowDetached)
+                {
+                    AdoptBrokenSection(i, nowDebris);
+                }
+            }
+        }
+
+        void AdoptBrokenSection(int index, Rigidbody debris)
+        {
+            if (sectionLost != null && sectionLost[index]) return;
+            var visual = breakawayRoots[index];
+            bool wingLossChanged = MarkWingLoss(index, visual);
+            var attachedColliders = GetComponentsInChildren<Collider>();
+
+            if (breakawayLocalPos != null && index < breakawayLocalPos.Length &&
+                breakawayLocalRot != null && index < breakawayLocalRot.Length &&
+                breakawayLocalScale != null && index < breakawayLocalScale.Length &&
+                breakawayLocalScale[index].sqrMagnitude > 1e-6f)
+            {
+                visual.SetParent(debris.transform, false);
+                visual.localPosition = breakawayLocalPos[index];
+                visual.localRotation = breakawayLocalRot[index];
+                visual.localScale = breakawayLocalScale[index];
+            }
+            else
+            {
+                visual.SetParent(debris.transform, true);
+            }
+            debrisBodies.Add(debris);
+            HideSplitHingeCovers();
+
+            bool isSimple = partSimplePhysics == null || (partSimplePhysics.GetValue(damageParts[index]) is bool sp && sp);
+            if (!isSimple)
+            {
+                sectionLost[index] = true;
+            }
+            else
+            {
+                float debrisMass = 0f;
+                for (int i = 0; i < breakawayRoots.Length; i++)
+                {
+                    var child = breakawayRoots[i];
+                    if (!child || sectionLost[i] || !child.IsChildOf(debris.transform)) continue;
+                    if (i != index && !damageParts[i].transform.IsChildOf(debris.transform)) continue;
+                    sectionLost[i] = true;
+                    float m = sectionMass != null ? Read(sectionMass, damageParts[i], breakawayMasses[i]) : breakawayMasses[i];
+                    debrisMass += m > 0f ? m : breakawayMasses[i];
+                    if (i != index)
+                        notifyParentDetached.Invoke(damageParts[i], new object[] { damageParts[index] });
+                }
+                if (debrisMass > 0f) debris.mass = debrisMass;
+            }
+
+            for (int i = 0; i < gears.Length; i++)
+                if (gears[i].visibleWheel && gears[i].visibleWheel.IsChildOf(debris.transform)) StopLostGear(i);
+            if (wingLossChanged) UpdateDamageVisuals();
+            foreach (var hull in debris.GetComponentsInChildren<Collider>())
+                foreach (var attached in attachedColliders)
+                    if (attached && attached.enabled && hull.enabled && !attached.transform.IsChildOf(debris.transform))
+                        Physics.IgnoreCollision(hull, attached, true);
+        }
+
+        // A two-bone cover whose bones ride on different rigid bodies would stretch between them
+        // (wing debris and the flap or aileron that later broke off it). Hide it instead.
+        void HideSplitHingeCovers()
+        {
+            if (hingeCovers == null) return;
+            foreach (var cover in hingeCovers)
+            {
+                if (!cover || !cover.enabled) continue;
+                var owner = cover.transform.GetComponentInParent<Rigidbody>();
+                var bones = cover.bones;
+                for (int b = 0; b < bones.Length; b++)
+                {
+                    if (!bones[b] || bones[b].GetComponentInParent<Rigidbody>() == owner) continue;
+                    cover.enabled = false;
+                    Debug.Log($"[Buccaneer] {cover.name} hidden: bone {bones[b].name} left its body.");
+                    break;
+                }
+            }
+        }
+
+        bool MarkWingLoss(int section, Transform wing)
+        {
+            if (wingLossTriggers == null) return false;
+            for (int skin = 0; skin < wingLossTriggers.Length; skin++)
+            {
+                if (wingLossTriggers[skin] != section || sectionLost[skinSection[skin]] ||
+                    !wingLossSkins[skin] || wing.parent != intactSkins[skin].transform) continue;
+                if (exposedNacelles == null) exposedNacelles = new bool[wingLossTriggers.Length];
+                exposedNacelles[skin] = true;
+                fuselageWingDamage = true;
+                if (previousDamageStates != null) previousDamageStates[skinSection[skin]] = -1;
+                return true;
+            }
+            return false;
+        }
+
+        void OnDestroy()
+        {
+            if (wingVapor != null)
+                foreach (var section in wingVapor)
+                    if (section != null && section.movingMesh)
+                    {
+                        if (Application.isPlaying) Destroy(section.movingMesh);
+                        else DestroyImmediate(section.movingMesh);
+                    }
+            if (!Application.isPlaying) return;
+            foreach (var debris in debrisBodies)
+                if (debris) Destroy(debris.gameObject);
+        }
+
+        public void UpdateDamageVisuals()
+        {
+            if (damageParts == null || damageParts.Length == 0 || !damageParts[0]) return;
+            if (damageHP == null) damageHP = Field(damageParts[0], "hitPoints");
+            if (damageHP == null) return;
+            if (previousDamageStates == null)
+                previousDamageStates = Enumerable.Repeat(-1, damageParts.Length).ToArray();
+            for (int part = 0; part < damageParts.Length; part++)
+            {
+                if (!damageParts[part]) continue;
+                float hp = Read(damageHP, damageParts[part], 100f);
+                int state = hp <= CriticalSkinHP ? 4 : hp <= SevereSkinHP ? 3 : hp <= DamagedSkinHP ? 2 : hp <= LightSkinHP ? 1 : 0;
+                if (part == fuselageHitIndex && fuselageWingDamage) state = Mathf.Max(state, 1);
+                if (state == previousDamageStates[part]) continue;
+                previousDamageStates[part] = state;
+                for (int skin = 0; skin < skinSection.Length; skin++)
+                {
+                    if (skinSection[skin] != part) continue;
+                    var exposed = wingLossSkins != null && skin < wingLossSkins.Length ? wingLossSkins[skin] : null;
+                    var critical = criticalSkins != null && skin < criticalSkins.Length ? criticalSkins[skin] : null;
+                    var severe = severeSkins != null && skin < severeSkins.Length ? severeSkins[skin] : null;
+                    var damaged = damagedSkins[skin];
+                    var light = lightSkins != null && skin < lightSkins.Length ? lightSkins[skin] : null;
+                    Renderer visible = exposed && exposedNacelles != null && exposedNacelles[skin] ? exposed :
+                                       state >= 4 && critical ? critical :
+                                       state >= 3 && severe ? severe : state >= 2 && damaged ? damaged :
+                                       state >= 1 && light ? light : intactSkins[skin];
+                    if (intactSkins[skin]) intactSkins[skin].enabled = visible == intactSkins[skin];
+                    if (light) light.enabled = visible == light;
+                    if (damaged) damaged.enabled = visible == damaged;
+                    if (severe) severe.enabled = visible == severe;
+                    if (critical) critical.enabled = visible == critical;
+                    if (exposed) exposed.enabled = visible == exposed;
+                }
+            }
+        }
+
+        void ApplyDamageToAerodynamics()
+        {
+            if (damageHP == null || damageAeroParts == null || damageAeroParts.Length == 0) return;
+            if (damageEffectiveness == null) damageEffectiveness = Field(damageAeroParts[0], "wingEffectiveness");
+            if (damageEffectiveness == null) return;
+            // Each target's contributor rows are consecutive and their weights sum to one.
+            for (int i = 0; i < damageAeroParts.Length;)
+            {
+                var target = damageAeroParts[i];
+                float loss = 0f, missing = 0f;
+                do
+                {
+                    int section = damageAeroSection[i];
+                    var source = damageParts[section];
+                    if (sectionLost != null && sectionLost[section]) missing += damageAeroWeight[i];
+                    else if (source) loss += damageAeroWeight[i] * (1f - Mathf.Clamp01(Read(damageHP, source, 100f) * .01f));
+                    i++;
+                } while (i < damageAeroParts.Length && damageAeroParts[i] == target);
+                if (target)
+                {
+                    float native = Mathf.Lerp(.5f, 1f, Mathf.Clamp01(Read(damageHP, target, 100f) * .01f));
+                    damageEffectiveness.SetValue(target, native * Mathf.Clamp01(1f - missing - .5f * loss));
+                    if (missing >= .999f)
+                    {
+                        if (lostArea == null) lostArea = Field(target, "wingArea");
+                        if (lostDrag == null) lostDrag = Field(target, "dragArea");
+                        lostArea.SetValue(target, 0f);
+                        lostDrag.SetValue(target, 0f);
+                    }
+                }
+            }
+        }
+
+        // Exhaust backing glow (one renderer per jet, same order as jets).
+        [SerializeField] Renderer[] exhaustGlow;
+        public Color exhaustGlowColor = new Color(1f, .16f, .04f);
+        public float exhaustGlowMax = 1.6f;
+        MaterialPropertyBlock glowBlock;
+        public void ConfigureExhaustGlow(Renderer[] renderers) { exhaustGlow = renderers; }
+
+        // Native JetNozzle drives thrust, fuel, sound and the material. Animate its custom Spey
+        // plume on a separate pivot so native Afterburner.Run can still add its own length flicker.
+        [SerializeField] Component[] reheatNozzles;
+        [SerializeField] Transform[] reheatPlumePivots, reheatNozzleOwners;
+        [SerializeField] Renderer[] reheatFlames, reheatNozzleGlows, reheatFlameholders, reheatEngineGraphics;
+        readonly Color reheatBackingColor = new Color(4.6f, 1.85f, .52f, 0f);
+        const float ReheatFlameholderBrightness = 240f, ReheatEngineGraphicBrightness = 40f;
+        const float ReheatMinLength = .45f, ReheatMinBrightness = .28f, ReheatShakeLength = .04f;
+        const float ReheatShakeOffset = .006f, ReheatFlicker = .18f;
+        FieldInfo reheatStagesField, reheatAmountField, reheatBrightnessField;
+        MaterialPropertyBlock reheatBlock;
+        Vector3[] reheatPivotRest, reheatPivotScale;
+        Transform[] reheatNozzleParents;
+        static readonly int BrightnessId = Shader.PropertyToID("_Brightness");
+
+        public void ConfigureSpeyReheat(Component[] nozzles, Transform[] plumePivots, Renderer[] flames,
+                                        Renderer[] nozzleGlows, Transform[] nozzleOwners, Renderer[] flameholders,
+                                        Renderer[] engineGraphics)
+        {
+            reheatNozzles = nozzles;
+            reheatPlumePivots = plumePivots;
+            reheatFlames = flames;
+            reheatNozzleGlows = nozzleGlows;
+            reheatNozzleOwners = nozzleOwners;
+            reheatFlameholders = flameholders;
+            reheatEngineGraphics = engineGraphics;
+        }
+
+        void CacheSpeyReheat()
+        {
+            if (reheatPlumePivots == null || reheatPlumePivots.Length == 0) return;
+            reheatPivotRest = reheatPlumePivots.Select(pivot => pivot.localPosition).ToArray();
+            reheatPivotScale = reheatPlumePivots.Select(pivot => pivot.localScale).ToArray();
+            reheatNozzleParents = reheatNozzleOwners.Select(owner => owner.parent).ToArray();
+        }
+
+        static float ReheatNoise(float x, float y) => Mathf.Clamp01(Mathf.PerlinNoise(x, y)) * 2f - 1f;
+
+        float UpdateSpeyReheat(int index, float time)
+        {
+            if (reheatNozzles == null || index >= reheatNozzles.Length || !reheatNozzles[index]) return 0f;
+            if (reheatPivotRest == null) CacheSpeyReheat();
+            var nozzle = reheatNozzles[index];
+            var pivot = reheatPlumePivots[index];
+            var flame = reheatFlames[index];
+            var nozzleGlow = reheatNozzleGlows[index];
+            var nozzleOwner = reheatNozzleOwners[index];
+            var flameholder = reheatFlameholders[index];
+            var engineGraphic = reheatEngineGraphics != null && index < reheatEngineGraphics.Length ? reheatEngineGraphics[index] : null;
+            bool engineAttached = pivot && pivot.IsChildOf(transform);
+            bool nozzleAttached = engineAttached && nozzleOwner && nozzleOwner.IsChildOf(transform) &&
+                nozzleOwner.parent == reheatNozzleParents[index];
+            if (nozzleGlow) nozzleGlow.enabled = nozzleAttached;
+
+            reheatStagesField = reheatStagesField ?? Field(nozzle, "afterburners");
+            var stages = reheatStagesField?.GetValue(nozzle) as IList;
+            var stage = stages != null && stages.Count > 0 ? stages[0] : null;
+            float amount = 0f;
+            if (engineAttached && stage != null)
+            {
+                reheatAmountField = reheatAmountField ?? stage.GetType().GetField("afterburnerAmount", Fields);
+                reheatBrightnessField = reheatBrightnessField ?? stage.GetType().GetField("flameBrightness", Fields);
+                amount = Mathf.Clamp01(Read(reheatAmountField, stage));
+            }
+
+            bool lit = amount > .005f;
+            float growth = Mathf.Pow(amount, .7f);
+            float intensity = lit ? Mathf.Lerp(ReheatMinBrightness, 1f, growth) : 0f;
+            float flicker = 1f;
+            if (pivot)
+            {
+                pivot.localScale = reheatPivotScale[index];
+                pivot.localPosition = reheatPivotRest[index];
+                if (lit)
+                {
+                    // The collar stays nozzle-sized as the jet length grows at light-off.
+                    // Each engine has its own noise phase. Jitter stays inside the nozzle lip.
+                    float seed = index * 17.3f;
+                    float length = Mathf.Lerp(ReheatMinLength, 1f, growth);
+                    length *= 1f + ReheatShakeLength * ReheatNoise(seed, time * 23f);
+                    pivot.localScale = Vector3.Scale(reheatPivotScale[index], new Vector3(1f, 1f, length));
+                    var lateral = new Vector3(ReheatNoise(time * 31f, seed + 3f), ReheatNoise(seed + 7f, time * 29f), 0f);
+                    pivot.localPosition += pivot.parent.InverseTransformVector(pivot.rotation * lateral * ReheatShakeOffset);
+                    flicker += ReheatFlicker * (.8f * ReheatNoise(time * 27f, index * 5.1f) + .2f * ReheatNoise(index * 9.7f, time * 61f));
+                }
+            }
+
+            if (flame)
+            {
+                if (!lit) flame.enabled = false;
+                if (reheatBlock == null) reheatBlock = new MaterialPropertyBlock();
+                flame.GetPropertyBlock(reheatBlock);
+                reheatBlock.SetFloat(BrightnessId, Read(reheatBrightnessField, stage) * intensity * flicker);
+                flame.SetPropertyBlock(reheatBlock);
+            }
+            if (flameholder)
+            {
+                flameholder.enabled = lit && flameholder.transform.IsChildOf(transform);
+                if (reheatBlock == null) reheatBlock = new MaterialPropertyBlock();
+                flameholder.GetPropertyBlock(reheatBlock);
+                reheatBlock.SetColor(EmissionColor, Color.white * (ReheatFlameholderBrightness * amount * flicker));
+                flameholder.SetPropertyBlock(reheatBlock);
+            }
+            if (engineGraphic)
+            {
+                engineGraphic.enabled = flame && flame.enabled && lit && engineGraphic.transform.IsChildOf(transform);
+                if (reheatBlock == null) reheatBlock = new MaterialPropertyBlock();
+                engineGraphic.GetPropertyBlock(reheatBlock);
+                reheatBlock.SetColor(EmissionColor, Color.white * (ReheatEngineGraphicBrightness * intensity * flicker));
+                engineGraphic.SetPropertyBlock(reheatBlock);
+            }
+            return amount;
+        }
+
+        // 0.6.0 rotating bomb bay. The native BayDoor on a driver node supplies openAmount (2 s each way); the door
+        // follows the Blender clip at that fraction.
+        // 0.6.2: the bay opens only when a bay store is fired (pilot request; opening on selection left it open from spawn).
+        // MountedMissile.Fire opens the bay (Hardpoint.SpringOpenBayDoors) and starts RailLaunch, which waits railDelay
+        // before sliding the store and spawning the real bomb. Each bay store's railDelay is kept at the door's remaining
+        // opening time, so the first release waits for the door and later ones go immediately while it is open.
+        public float bayOpenSeconds = 2f, bayReleaseMargin = .1f;
+        Component[] bayStores = Array.Empty<Component>();
+        float bayStoreScan;
+        FieldInfo railDelayField;
+        public float BayReleaseDelay(float openAmount) => openAmount >= .999f ? 0f : (1f - Mathf.Clamp01(openAmount)) * bayOpenSeconds + bayReleaseMargin;
+        public Component[] FindBayStores() => bayDoorNode
+            ? bayDoorNode.GetComponentsInChildren<Component>(true).Where(c => c && c.GetType().Name == "MountedMissile").ToArray()
+            : Array.Empty<Component>();
+        public void SetBayReleaseDelays(Component[] stores, float openAmount)
+        {
+            float delay = BayReleaseDelay(openAmount);
+            foreach (var s in stores)
+            {
+                if (!s) continue;
+                if (railDelayField == null) railDelayField = s.GetType().GetField("railDelay", Fields);
+                railDelayField?.SetValue(s, delay);
+            }
+        }
+
+        // 0.6.9 release queue (pilot: several bay stores released at the same moment). WeaponStation.LaunchMount fires one
+        // store per WeaponInfo.fireInterval while the trigger is held, and RailLaunch reads railDelay at that moment. With one
+        // shared "door remaining" delay, every store fired during the 2 s opening was released when the door finished.
+        // Now each store fired gets a release slot: no earlier than the door being open, and at least the release spacing
+        // after the previous store's release. Unfired stores are queued in the station's firing order so even two fired in
+        // the same frame get different slots.
+        public float bayReleaseSpacingMin = .25f;
+        float bayNextSlot = float.NegativeInfinity;
+        readonly HashSet<Component> bayFired = new HashSet<Component>();
+        FieldInfo firedField, weaponInfoField, fireIntervalField, stationsField, stationWeaponsField;
+        public static float QueuedDelay(float doorDelay, float now, float nextSlot, float spacing, int queuePosition)
+            => Mathf.Max(doorDelay, nextSlot - now, 0f) + queuePosition * spacing;
+        public float BayReleaseSpacing(Component store)
+        {
+            float interval = 0f;
+            if (store)
+            {
+                weaponInfoField = weaponInfoField ?? Field(store, "info");
+                var info = weaponInfoField?.GetValue(store);
+                if (info != null) { fireIntervalField = fireIntervalField ?? info.GetType().GetField("fireInterval", Fields); interval = Read(fireIntervalField, info); }
+            }
+            return Mathf.Max(bayReleaseSpacingMin, interval);
+        }
+        // Firing order of the bay stores: their index in the WeaponStation that holds them (the game fires that list in order).
+        public Component[] BayFiringOrder(Component[] stores)
+        {
+            var order = new Dictionary<Component, int>();
+            try
+            {
+                stationsField = stationsField ?? (aircraft ? Field(aircraft, "weaponStations") : null);
+                if (stationsField?.GetValue(aircraft) is IEnumerable stations)
+                    foreach (var station in stations)
+                    {
+                        if (station == null) continue;
+                        stationWeaponsField = stationWeaponsField ?? station.GetType().GetField("Weapons", Fields);
+                        if (!(stationWeaponsField?.GetValue(station) is IList weapons)) continue;
+                        for (int i = 0; i < weapons.Count; i++) if (weapons[i] is Component c && stores.Contains(c) && !order.ContainsKey(c)) order[c] = i;
+                    }
+            }
+            catch (Exception) { }
+            return stores.Where(s => s).OrderBy(s => order.TryGetValue(s, out int i) ? i : int.MaxValue).ToArray();
+        }
+        public void QueueBayReleases(Component[] stores, float openAmount, float now)
+        {
+            float door = BayReleaseDelay(openAmount);
+            int queue = 0;
+            foreach (var s in BayFiringOrder(stores))
+            {
+                if (railDelayField == null) railDelayField = Field(s, "railDelay");
+                firedField = firedField ?? Field(s, "fired");
+                bool fired = firedField != null && firedField.GetValue(s) is bool f && f;
+                if (fired)
+                {
+                    // Its RailLaunch already took the delay set last frame: book that release time and keep it untouched.
+                    if (bayFired.Add(s)) bayNextSlot = Mathf.Max(bayNextSlot, now + Read(railDelayField, s) + BayReleaseSpacing(s));
+                    continue;
+                }
+                bayFired.Remove(s);
+                railDelayField?.SetValue(s, QueuedDelay(door, now, bayNextSlot, BayReleaseSpacing(s), queue++));
+            }
+            // Keep the door open until the last queued store is away (BayDoor.OpenDoor sets its hold timer); each Fire only
+            // holds it for doorOpenDuration from the trigger press, which a long queue can outlast.
+            float lastRelease = bayNextSlot - bayReleaseSpacingMin;
+            if (bayDoorDriver && lastRelease > now)
+            {
+                // OpenDoor overwrites openTimer, so only ever extend it (the game's own hold may already be longer).
+                bayOpenTimer = bayOpenTimer ?? Field(bayDoorDriver, "openTimer");
+                float wanted = lastRelease - now + 1f;
+                if (Read(bayOpenTimer, bayDoorDriver) < wanted)
+                {
+                    bayOpenDoor = bayOpenDoor ?? bayDoorDriver.GetType().GetMethod("OpenDoor", Fields, null, new[] { typeof(float) }, null);
+                    bayOpenDoor?.Invoke(bayDoorDriver, new object[] { wanted });
+                }
+            }
+        }
+        MethodInfo bayOpenDoor;
+        FieldInfo bayOpenTimer;
+        public float BayLastQueuedRelease => bayNextSlot - bayReleaseSpacingMin;
+        public AnimationClip bayTrack;
+        [SerializeField] Transform bayDoorNode;
+        [SerializeField] Component bayDoorDriver;
+        [SerializeField] Renderer bayShutGlow, bayOpenGlow;
+        static readonly int EmissionColor = Shader.PropertyToID("_EmissionColor");
+        MaterialPropertyBlock bayLetterProperties;
+        int bayLetterState = -1;
+        FieldInfo bayOpenAmount;
+        public void ConfigureBombBay(AnimationClip clip, Transform door, Component driver) { bayTrack = clip; bayDoorNode = door; bayDoorDriver = driver; }
+        public void ConfigureBayPositionLights(Renderer shut, Renderer open)
+        {
+            bayShutGlow = shut;
+            bayOpenGlow = open;
+            bayLetterState = -1;
+        }
+        public float BayOpenAmount => bayDoorDriver ? Mathf.Clamp01(Read(bayOpenAmount ?? (bayOpenAmount = Field(bayDoorDriver, "openAmount")), bayDoorDriver)) : 0f;
+        public Transform BayDoorNode => bayDoorNode;
+
+        // 0.6.6 bay winch: start / loop / stop while the door turns, outside (3D) or in the cockpit (2D, low-passed).
+        [SerializeField] AudioSource bayWinchOutside, bayWinchInside;
+        [SerializeField] AudioClip bayWinchStart, bayWinchLoop, bayWinchStop;
+        public float bayWinchVolume = .9f, bayWinchCockpitVolume = .55f;
+        float bayLastAmount = -1f;
+        bool bayWinchRunning;
+        public void ConfigureBayWinch(AudioSource outside, AudioSource inside, AudioClip start, AudioClip loop, AudioClip stop)
+        {
+            bayWinchOutside = outside; bayWinchInside = inside; bayWinchStart = start; bayWinchLoop = loop; bayWinchStop = stop;
+        }
+        public AudioSource BayWinchOutside => bayWinchOutside;
+        public AudioSource BayWinchInside => bayWinchInside;
+        public static Vector2 WinchVolumes(bool cockpit, float outside, float inside) => cockpit ? new Vector2(0f, inside) : new Vector2(outside, 0f);
+        public bool IsCockpitView()
+        {
+            if (!aircraft || !ResolveCockpitCamera(aircraft.GetType())) return false;
+            var manager = camInstance.GetValue(null) as UnityEngine.Object;
+            if (!manager || Convert.ToInt32(camMode.GetValue(null)) != 0) return false;
+            return camFollowing.GetValue(manager) is UnityEngine.Object following && following == aircraft;
+        }
+        void UpdateBayWinch(float amount)
+        {
+            if (!bayWinchOutside || !bayWinchInside) return;
+            bool moving = bayLastAmount >= 0f && Mathf.Abs(amount - bayLastAmount) > 1e-4f;
+            bayLastAmount = amount;
+            var v = WinchVolumes(IsCockpitView(), bayWinchVolume, bayWinchCockpitVolume);
+            bayWinchOutside.volume = v.x; bayWinchInside.volume = v.y;
+            if (moving == bayWinchRunning) return;
+            bayWinchRunning = moving;
+            foreach (var s in new[] { bayWinchOutside, bayWinchInside })
+            {
+                if (moving)
+                {
+                    s.clip = bayWinchLoop; s.loop = true; s.Play();
+                    if (bayWinchStart) s.PlayOneShot(bayWinchStart);
+                }
+                else
+                {
+                    s.Stop();
+                    if (bayWinchStop) s.PlayOneShot(bayWinchStop);
+                }
+            }
+        }
+
+        void UpdateBombBay()
+        {
+            if (!bayDoorDriver) return;
+            // 0.6.3: the hangar selection preview (held, non-networked) shows the bay turned open with its stores.
+            float amount = previewHeld ? 1f : BayOpenAmount;
+            if (Application.isPlaying)
+            {
+                // Loadouts spawn and change at runtime; rescan the stores on the door twice a second.
+                bayStoreScan -= Time.deltaTime;
+                if (bayStoreScan <= 0f) { bayStoreScan = .5f; bayStores = FindBayStores(); }
+                QueueBayReleases(bayStores, amount, Time.time);
+                if (!previewHeld) UpdateBayWinch(amount);
+            }
+            if (bayTrack && model) bayTrack.SampleAnimation(model, bayTrack.length * amount);
+            int state = amount == 0f ? 0 : amount == 1f ? 2 : 1;
+            if (state == bayLetterState) return;
+            bayLetterState = state;
+            SetBayLetterEmission(bayShutGlow, state == 0 ? new Color(3f, .066f, .03f) : Color.black);
+            SetBayLetterEmission(bayOpenGlow, state == 2 ? new Color(.077f, 2.4f, .384f) : Color.black);
+        }
+
+        void SetBayLetterEmission(Renderer letters, Color emission)
+        {
+            if (!letters) return;
+            if (bayLetterProperties == null) bayLetterProperties = new MaterialPropertyBlock();
+            letters.GetPropertyBlock(bayLetterProperties);
+            bayLetterProperties.SetColor(EmissionColor, emission);
+            letters.SetPropertyBlock(bayLetterProperties);
+        }
+
+        // Whole-gear nose steering pivot (COIN gear, 0.5.0).
+        [SerializeField] Transform noseSteer;
+        [SerializeField] Quaternion noseSteerRest = Quaternion.identity;
+        public void ConfigureNoseSteering(Transform pivot) { noseSteer = pivot; noseSteerRest = pivot.localRotation; }
+
+        void UpdateFlames()
+        {
+            if (flames == null || flameTwins == null) return;
+            for (int i = 0; i < Mathf.Min(flames.Length, flameTwins.Length); i++)
+            {
+                if (!flames[i] || !flameTwins[i]) continue;
+                flameTwins[i].enabled = flames[i].enabled;
+                if (flameTwins[i].sharedMaterial != flames[i].sharedMaterial) flameTwins[i].sharedMaterial = flames[i].sharedMaterial;
+            }
+        }
+
+        void PlayJettisonThump(Component canopy)
+        {
+            var clip = canopy ? Field(canopy, "ejectSound")?.GetValue(canopy) as AudioClip : null;
+            if (!clip) return;
+            if (!thump)
+            {
+                thump = gameObject.AddComponent<AudioSource>();
+                thump.playOnAwake = false; thump.spatialBlend = 1f; thump.dopplerLevel = 0f;
+                thump.minDistance = 40f; thump.maxDistance = 1500f; thump.rolloffMode = AudioRolloffMode.Logarithmic;
+                try
+                {
+                    var soundManager = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("SoundManager", false)).FirstOrDefault(t => t != null);
+                    var instance = soundManager?.GetProperty("i", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(null);
+                    var mixer = instance == null ? null : soundManager.GetField("EffectsMixer", Fields)?.GetValue(instance) as UnityEngine.Audio.AudioMixerGroup;
+                    if (mixer) thump.outputAudioMixerGroup = mixer;
+                }
+                catch (Exception) { }
+            }
+            thump.PlayOneShot(clip, 1.6f);
+        }
+        [SerializeField] Transform[] controlHinges, droopHinges, trimHinges;
+        [SerializeField] Quaternion[] controlRestRotations, droopRestRotations, trimRestRotations;
+        [SerializeField] Vector3[] controlTravel, droopAxes, trimAxes;
+
+        Gear[] gearBindings;
+        Actuator[] controlBindings;
+        Trim[] trimBindings;
+
+        public Gear[] gears
+        {
+            get => gearBindings ?? (gearBindings = Enumerable.Range(0, gearStations?.Length ?? 0).Select(i => new Gear {
+                station = gearStations[i], nativeWheel = nativeWheels[i], visibleWheel = visibleWheels[i],
+                suspension = suspensions[i], wheelRest = wheelRestRotations[i], suspensionRest = suspensionRestPositions[i],
+                suspensionInClip = suspensionClipFlags[i], tireRadius = tireRadii[i],
+                strutAxis = strutAxes != null && i < strutAxes.Length ? strutAxes[i] : Vector3.zero
+            }).ToArray());
+            set
+            {
+                gearStations = value.Select(g => g.station).ToArray();
+                nativeWheels = value.Select(g => g.nativeWheel).ToArray();
+                visibleWheels = value.Select(g => g.visibleWheel).ToArray();
+                suspensions = value.Select(g => g.suspension).ToArray();
+                wheelRestRotations = value.Select(g => g.wheelRest).ToArray();
+                suspensionRestPositions = value.Select(g => g.suspensionRest).ToArray();
+                suspensionClipFlags = value.Select(g => g.suspensionInClip).ToArray();
+                tireRadii = value.Select(g => g.tireRadius).ToArray();
+                strutAxes = value.Select(g => g.strutAxis).ToArray();
+                gearBindings = value;
+            }
+        }
+
+        public void ConfigureGearBreaks(Transform[] roots, Transform[] strutDoors)
+        {
+            visibleGearRoots = roots;
+            gearStrutDoors = strutDoors;
+        }
+
+        void BindGearBreaks()
+        {
+            if (visibleGearRoots == null || visibleGearRoots.Length != gears.Length) return;
+            var onBreak = gears[0].station.GetType().GetEvent("onGearBreak", Fields);
+            if (onBreak == null) return;
+            var bind = typeof(Systems).GetMethod(nameof(BindGearBreak), Fields)
+                .MakeGenericMethod(onBreak.EventHandlerType.GetGenericArguments()[0]);
+            for (int i = 0; i < gears.Length; i++)
+                if (gears[i].station) bind.Invoke(this, new object[] { onBreak, i });
+        }
+
+        void BindGearBreak<T>(EventInfo onBreak, int index) where T : Component
+        {
+            Action<T> handler = station =>
+            {
+                if (gears[index].lost) return;
+                var hinge = Field(station, "gearHinge")?.GetValue(station) as Transform;
+                if (hinge)
+                {
+                    var visible = visibleGearRoots[index];
+                    if (visible) visible.SetParent(hinge, true);
+                    var strutDoor = gearStrutDoors[index];
+                    if (strutDoor) strutDoor.SetParent(hinge, true);
+                }
+                StopLostGear(index);
+            };
+            onBreak.GetAddMethod(true).Invoke(gears[index].station, new object[] { handler });
+        }
+
+        static void UnsubscribeGear(Component source, string eventName, Component station, string methodName)
+        {
+            if (!source) return;
+            var nativeEvent = source.GetType().GetEvent(eventName, Fields);
+            var method = station.GetType().GetMethod(methodName, Fields);
+            if (nativeEvent != null && method != null)
+                nativeEvent.GetRemoveMethod(true).Invoke(source, new object[] { Delegate.CreateDelegate(nativeEvent.EventHandlerType, station, method) });
+        }
+
+        void StopLostGear(int index)
+        {
+            var gear = gears[index];
+            if (gear.lost) return;
+            gear.lost = true;
+            if (gear.station is Behaviour station && station)
+            {
+                station.enabled = false;
+                groundHit?.SetValue(station, default(RaycastHit));
+                compression?.SetValue(station, 0f);
+                var dragPart = Field(station, "attachedPart")?.GetValue(station) as Component;
+                if (dragPart) Field(dragPart, "dragArea")?.SetValue(dragPart, 0f);
+                Field(station, "extendedDrag")?.SetValue(station, 0f);
+                Field(station, "retractedDrag")?.SetValue(station, 0f);
+                if (Field(station, "dust")?.GetValue(station) is ParticleSystem dust && dust)
+                    dust.Stop();
+                foreach (string sound in new[] { "tireNoiseSound", "tireSkidSound", "foldSoundSource" })
+                    if (Field(station, sound)?.GetValue(station) is AudioSource audio && audio)
+                        audio.Stop();
+                UnsubscribeGear(aircraft, "onSetGear", station, "LandingGear_OnSetGear");
+                UnsubscribeGear(dragPart, "onParentDetached", station, "LandingGear_OnPartDetached");
+            }
+            if (index == 2)
+            {
+                if (landingLight) landingLight.enabled = false;
+                if (landingLightBeam) landingLightBeam.enabled = false;
+                if (landingLightLens) landingLightLens.enabled = false;
+            }
+        }
+
+        public Actuator[] actuators
+        {
+            get => controlBindings ?? (controlBindings = Enumerable.Range(0, controlHinges?.Length ?? 0).Select(i => new Actuator {
+                hinge = controlHinges[i], rest = controlRestRotations[i],
+                pitch = controlTravel[i].x, roll = controlTravel[i].y, yaw = controlTravel[i].z
+            }).ToArray());
+            set
+            {
+                controlHinges = value.Select(a => a.hinge).ToArray();
+                controlRestRotations = value.Select(a => a.rest).ToArray();
+                controlTravel = value.Select(a => new Vector3(a.pitch, a.roll, a.yaw)).ToArray();
+                controlBindings = value;
+            }
+        }
+
+        public Trim[] trim
+        {
+            get => trimBindings ?? (trimBindings = Enumerable.Range(0, trimHinges?.Length ?? 0).Select(i => new Trim {
+                droop = droopHinges[i], trimTab = trimHinges[i], droopRest = droopRestRotations[i], tabRest = trimRestRotations[i],
+                droopAxis = droopAxes[i], tabAxis = trimAxes[i]
+            }).ToArray());
+            set
+            {
+                droopHinges = value.Select(t => t.droop).ToArray();
+                trimHinges = value.Select(t => t.trimTab).ToArray();
+                droopRestRotations = value.Select(t => t.droopRest).ToArray();
+                trimRestRotations = value.Select(t => t.tabRest).ToArray();
+                droopAxes = value.Select(t => t.droopAxis).ToArray();
+                trimAxes = value.Select(t => t.tabAxis).ToArray();
+                trimBindings = value;
+            }
+        }
+        static readonly BindingFlags Fields = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        FieldInfo fold, compression, steer, groundHit, groundDepth, open, flap, aeroArea, jetSpool, jetThrust, mass, body, detached, remote;
+        FieldInfo controlInputs, throttle, brakeInput;
+        FieldInfo pitchInput, rollInput, yawInput;
+        float brakeExtension;
+        bool massReady;
+        Transform[] engineRotors;
+        Renderer[] compressorBlur;
+        Renderer[] compressorBlades;
+        FieldInfo engineRpm, engineMaxRpm;
+        Renderer landingLightLens;
+
+        static FieldInfo Field(Component c, string name)
+        {
+            for (var type = c.GetType(); type != null; type = type.BaseType)
+            {
+                var f = type.GetField(name, Fields | BindingFlags.DeclaredOnly);
+                if (f != null) return f;
+            }
+            return null;
+        }
+
+        static float Read(FieldInfo field, object instance, float fallback = 0)
+        {
+            return instance != null && field != null && field.GetValue(instance) is float number ? number : fallback;
+        }
+
+        // The corresponding renderers provide world-space bounds extents for
+        // submersion. This does not add contact geometry or change the meshes.
+        static readonly string[] AeroSizeNames = {
+            "Port wing physics", "Starboard wing physics",
+            "Port flap \u00b7 Hinge", "Starboard flap \u00b7 Hinge",
+            "Port aileron \u00b7 Hinge native X", "Starboard aileron \u00b7 Hinge native X",
+            "Port elevator \u00b7 Hinge native X", "Starboard elevator \u00b7 Hinge native X",
+            "Rudder \u00b7 Hinge native X", "Tailplane"
+        };
+        // 0.10.0 (Blender v.25 segmentation): each lifting surface's skin can be several section meshes; the dimensions are the
+        // union of the listed renderers that exist ("Tailplane" is an empty now, its halves and tips carry the skin).
+        static readonly string[][] AeroRendererNames = {
+            new[] { "Port wing", "Port outer wing", "Port wingtip" }, new[] { "Starboard wing", "Starboard outer wing", "Starboard wingtip" },
+            new[] { "Port flap" }, new[] { "Starboard flap" },
+            new[] { "Port aileron", "Port aileron tip" }, new[] { "Starboard aileron", "Starboard aileron tip" },
+            new[] { "Port elevator", "Port elevator tip" }, new[] { "Starboard elevator", "Starboard elevator tip" },
+            new[] { "Rudder" },
+            new[] { "Tailplane", "Port tailplane", "Starboard tailplane", "Port tailplane tip", "Starboard tailplane tip" }
+        };
+
+        public bool AeroDimensionsReady { get; private set; }
+        public void InitializeAeroDimensions()
+        {
+            try
+            {
+                var aeroType = AppDomain.CurrentDomain.GetAssemblies()
+                    .Select(a => a.GetType("AeroPart", false)).FirstOrDefault(t => t != null);
+                if (aeroType == null) throw new InvalidOperationException("AeroPart type not found");
+                var parts = GetComponentsInChildren(aeroType, true).Cast<Component>().ToArray();
+                if (!model) throw new InvalidOperationException("model reference missing");
+                var renderers = model.GetComponentsInChildren<Renderer>(true);
+                var selected = new Component[AeroSizeNames.Length];
+                var geometry = new Bounds[AeroSizeNames.Length];
+                for (int i = 0; i < selected.Length; i++)
+                {
+                    var matches = parts.Where(p => p.name == AeroSizeNames[i]).ToArray();
+                    if (matches.Length != 1)
+                        throw new InvalidOperationException(AeroSizeNames[i] + " matched " + matches.Length + " AeroParts");
+                    selected[i] = matches[0];
+                    var names = AeroRendererNames[i];
+                    var surfaces = renderers.Where(r => names.Contains(r.name)).ToArray();
+                    if (surfaces.Length == 0 || surfaces.Select(r => r.name).Distinct().Count() != surfaces.Length)
+                        throw new InvalidOperationException(string.Join("/", names) + " matched " + surfaces.Length + " renderers");
+                    var b = surfaces[0].bounds;
+                    foreach (var r in surfaces) b.Encapsulate(r.bounds);
+                    geometry[i] = b;
+                }
+                var size = Field(selected[0], "collisionSize");
+                var area = Field(selected[0], "wingArea");
+                var allocation = Field(selected[0], "JobFields");
+                var isCreated = allocation?.FieldType.GetProperty("IsCreated", Fields);
+                if (size == null || size.FieldType != typeof(Vector3) || area == null ||
+                    allocation == null || isCreated == null)
+                    throw new InvalidOperationException("required AeroPart fields or job allocation state unavailable");
+
+                // Preflight every target before changing any. Never mutate a live
+                // job or silently leave a stale copy after job initialization.
+                var dimensions = new Vector3[selected.Length];
+                for (int i = 0; i < selected.Length; i++)
+                {
+                    var part = selected[i];
+                    if ((bool)isCreated.GetValue(allocation.GetValue(part), null))
+                        throw new InvalidOperationException(part.name + " job was already allocated");
+                    if (Read(area, part) <= 0)
+                        throw new InvalidOperationException(part.name + " has no lifting area");
+                    dimensions[i] = geometry[i].extents;
+                    var d = dimensions[i];
+                    if (float.IsNaN(d.x) || float.IsInfinity(d.x) || d.x <= 0 ||
+                        float.IsNaN(d.y) || float.IsInfinity(d.y) || d.y <= 0 ||
+                        float.IsNaN(d.z) || float.IsInfinity(d.z) || d.z <= 0)
+                        throw new InvalidOperationException(part.name + " renderer has invalid world extents " + d);
+                }
+                for (int i = 0; i < selected.Length; i++)
+                {
+                    size.SetValue(selected[i], dimensions[i]);
+                    Debug.Log("[Buccaneer] " + selected[i].name + " pre-job collisionSize=" + dimensions[i].ToString("F4"));
+                }
+                Debug.Log("[Buccaneer] Initialized geometry-derived dimensions on " + selected.Length + " aerodynamic parts before job creation.");
+                AeroDimensionsReady = true;
+            }
+            catch (Exception e)
+            {
+                Debug.LogError("[Buccaneer] Aerodynamic dimension initialization failed; job dimensions may be invalid: " + e);
+            }
+        }
+
+        public void ConfigureCanopies(Component[] native, Transform[] nodes, Vector3[] openOffsets)
+        {
+            canopies = native; canopyNodes = nodes;
+            canopyParents = nodes.Select(n => n.parent).ToArray();
+            canopyClosed = nodes.Select(n => n.localPosition).ToArray();
+            canopyOpen = nodes.Select((n, i) => n.parent.InverseTransformVector(openOffsets[i])).ToArray();
+        }
+
+        public void ConfigureCanopyLatch(Transform latch)
+        {
+            canopyLatch = latch;
+            canopyLatchRest = latch.localRotation;
+        }
+
+        public void ConfigureCrew(Component[] pilots, Renderer[] renderers) { crew = pilots; crewRenderers = renderers; }
+
+        // 0.8.1 cockpit rudder pedals. The game's Cockpit component moves the stick and throttles but has no pedals, so each hinged
+        // pedal node swings about its own local X from its rest rotation. pedalSigns is +1 where positive yaw (right rudder) pushes the
+        // pedal forward and -1 where it lets it return.
+        [SerializeField] Transform[] pedalNodes;
+        [SerializeField] float[] pedalSigns;
+        [SerializeField] Quaternion[] pedalRest;
+        public float pedalDegrees = 14f;
+        public void ConfigurePedals(Transform[] nodes, float[] signs)
+        {
+            pedalNodes = nodes; pedalSigns = signs; pedalRest = nodes.Select(n => n.localRotation).ToArray();
+        }
+        public void AnimatePedals(float yaw)
+        {
+            if (pedalNodes == null || pedalRest == null || pedalSigns == null) return;
+            yaw = Mathf.Clamp(yaw, -1f, 1f);
+            for (int i = 0; i < pedalNodes.Length && i < pedalRest.Length && i < pedalSigns.Length; i++)
+                if (pedalNodes[i]) pedalNodes[i].localRotation = pedalRest[i] * Quaternion.AngleAxis(yaw * pedalDegrees * pedalSigns[i], Vector3.right);
+        }
+
+        void AnimateCanopies(float deltaTime)
+        {
+            if (canopyNodes == null || canopies == null) return;
+            if (canopyOpenAmount == null && canopies.Length > 0 && canopies[0]) canopyOpenAmount = Field(canopies[0], "openAmount");
+            if (Application.isPlaying)
+            {
+                bool parked = false;
+                var inputs = controlInputs?.GetValue(aircraft);
+                if (inputs != null)
+                {
+                    bool loaded = false;
+                    foreach (var gear in gears ?? Array.Empty<Gear>())
+                        loaded |= gear != null && gear.station && Read(compression, gear.station) > .015f;
+                    if (!airframe) airframe = GetComponent<Rigidbody>();
+                    parked = loaded && airframe && airframe.velocity.magnitude < .5f && Read(throttle, inputs, 1f) < .02f;
+                }
+                parkedCanopy = Mathf.MoveTowards(parkedCanopy, parked ? 1f : 0f, parkedCanopyRate * deltaTime);
+            }
+            for (int i = 0; i < canopyNodes.Length; i++)
+            {
+                var node = canopyNodes[i];
+                if (!node) continue;
+                if (debrisBodies.Count != 0 && !node.IsChildOf(transform)) continue;
+                if (node.parent != canopyParents[i])
+                {
+                    if (canopyGone == null || canopyGone.Length != canopyNodes.Length) canopyGone = new bool[canopyNodes.Length];
+                    if (!canopyGone[i] && Application.isPlaying) { canopyGone[i] = true; PlayJettisonThump(canopies[i]); }
+                    continue; // jettisoned
+                }
+                float amount = Mathf.Max(parkedCanopy, Mathf.Clamp01(Read(canopyOpenAmount, canopies[i])));
+                if (i == 0 && canopyLatch && canopyLatch.IsChildOf(transform))
+                {
+                    float release = Mathf.Clamp01(amount / CanopyLatchTravel);
+                    canopyLatch.localRotation = canopyLatchRest * Quaternion.AngleAxis(CanopyLatchDegrees * release, Vector3.right);
+                }
+                float slide = Mathf.InverseLerp(CanopyLatchTravel, 1f, amount);
+                node.localPosition = canopyClosed[i] + canopyOpen[i] * Mathf.SmoothStep(0f, 1f, slide);
+            }
+        }
+
+        // 0.11.15 (pilot: still no vapor in 0.11.14). Up to 0.11.14 the sections were a serialized array of this class,
+        // the only custom [Serializable] class on Systems. In the game none of the vapor code ever ran (no activation or
+        // "vapor 5 s" line in any flight log, no exception), which means wingVapor arrived null: the custom class did not
+        // survive loading from the Blueprinter bundle with the BepInEx-loaded runtime assembly, although the editor reopens
+        // it. Serialize plain Unity arrays instead (as every other Systems binding does) and build the sections at runtime.
+        public sealed class WingVapor
+        {
+            public Transform owner;
+            public MeshRenderer blanket;
+            public ParticleSystem mist;
+            public bool outer;
+
+            internal float density, mistDensity, scroll;
+            internal Mesh movingMesh;
+            internal Vector2[] baseUV, flowUV;
+        }
+
+        [SerializeField] ParticleSystem[] wingVortices;
+        [SerializeField] Transform[] vortexOwners;
+        [SerializeField] ParticleSystem transonicVapor;
+        [SerializeField] Transform[] vaporOwners;
+        [SerializeField] MeshRenderer[] vaporBlankets;
+        [SerializeField] ParticleSystem[] vaporMists;
+        [SerializeField] bool[] vaporOuter;
+        [NonSerialized] WingVapor[] wingVapor;
+        bool vaporBindingLogged;
+
+        // Runtime sections from the serialized arrays (null when the prefab has no vapor bindings).
+        public WingVapor[] VaporSections()
+        {
+            if (wingVapor != null) return wingVapor;
+            int n = vaporBlankets?.Length ?? 0;
+            if (n == 0 || vaporOwners == null || vaporOuter == null || vaporOwners.Length != n || vaporOuter.Length != n)
+            {
+                if (!vaporBindingLogged && Application.isPlaying)
+                {
+                    vaporBindingLogged = true;
+                    Debug.LogWarning($"[Buccaneer] wing vapor: no section bindings (blankets {n}, owners {vaporOwners?.Length ?? -1}, flags {vaporOuter?.Length ?? -1}).");
+                }
+                return null;
+            }
+            wingVapor = new WingVapor[n];
+            for (int i = 0; i < n; i++)
+                wingVapor[i] = new WingVapor
+                {
+                    owner = vaporOwners[i], blanket = vaporBlankets[i], outer = vaporOuter[i],
+                    mist = vaporMists != null && i < vaporMists.Length ? vaporMists[i] : null
+                };
+            if (!vaporBindingLogged && Application.isPlaying)
+            {
+                vaporBindingLogged = true;
+                Debug.Log($"[Buccaneer] wing vapor: {wingVapor.Count(s => s.blanket)} of {n} shells and {wingVapor.Count(s => s.mist)} mist emitters bound; " +
+                          $"inner from {VaporInnerOnset:F1} G, outer from {VaporOuterOnset:F1} G.");
+            }
+            return wingVapor;
+        }
+        static readonly int VaporColor = Shader.PropertyToID("_BaseColor");
+        static readonly int VaporUV = Shader.PropertyToID("_BaseMap_ST");
+        MaterialPropertyBlock vaporBlock;
+        float vaporSampleTime = -1f;
+        Vector3 vaporSampleVelocity, vaporMeasuredAccel;
+        bool vaporActivationLogged;
+
+        public void ConfigureWingVapor(ParticleSystem[] vortices, Transform[] tips, ParticleSystem cone, WingVapor[] wings)
+        {
+            wingVortices = vortices;
+            vortexOwners = tips;
+            transonicVapor = cone;
+            vaporOwners = wings.Select(w => w.owner).ToArray();
+            vaporBlankets = wings.Select(w => w.blanket).ToArray();
+            vaporMists = wings.Select(w => w.mist).ToArray();
+            vaporOuter = wings.Select(w => w.outer).ToArray();
+            wingVapor = null;
+        }
+
+        void UpdateWingVapor(float dt)
+        {
+            if (VaporSections() == null) return;
+            if (!airframe) airframe = GetComponent<Rigidbody>();
+            if (aircraftAccel == null && aircraft) aircraftAccel = Field(aircraft, "accel");
+            var accel = aircraft && aircraftAccel?.GetValue(aircraft) is Vector3 aircraftG ? aircraftG : Vector3.zero;
+            // Display-only fallback for frames where the native acceleration field is unavailable or stale.
+            // Sample the rigidbody at physics-step boundaries, not at interpolated render-frame intervals.
+            Vector3 velocity = airframe ? airframe.velocity : Vector3.zero;
+            float now = Time.fixedTime;
+            if (previewHeld || !airframe || airframe.isKinematic || velocity.sqrMagnitude < 65f * 65f)
+                vaporSampleTime = -1f;
+            else if (vaporSampleTime < 0f)
+            {
+                vaporSampleVelocity = velocity; vaporSampleTime = now; vaporMeasuredAccel = Vector3.zero;
+            }
+            else if (now > vaporSampleTime + .0001f)
+            {
+                float sampleDt = now - vaporSampleTime;
+                var measured = (velocity - vaporSampleVelocity) / (9.81f * sampleDt);
+                vaporSampleVelocity = velocity; vaporSampleTime = now;
+                if (sampleDt < .25f && measured.sqrMagnitude < 225f)
+                    vaporMeasuredAccel = Vector3.Lerp(vaporMeasuredAccel, measured, 1f - Mathf.Exp(-sampleDt / .10f));
+                else vaporMeasuredAccel = Vector3.zero;
+            }
+            float nativeG = LoadFactor(accel, Physics.gravity, transform.up);
+            float measuredG = LoadFactor(vaporMeasuredAccel, Physics.gravity, transform.up);
+            if (vaporSampleTime >= 0f && !float.IsNaN(measuredG) && measuredG > 3.5f &&
+                (float.IsNaN(nativeG) || float.IsInfinity(nativeG) || measuredG > nativeG + .5f)) accel = vaporMeasuredAccel;
+            // 0.11.14: altitude above sea level. The game's floating origin moves sea level off local y = 0 (Datum.LocalSeaY),
+            // so the raw local height can read far too high or low and switch the altitude taper on or off wrongly.
+            float seaY = LocalSeaY();
+            float altitude = transform.position.y - seaY;
+            float usedG = LoadFactor(accel, Physics.gravity, transform.up);
+            if (!vaporActivationLogged && !previewHeld && velocity.magnitude > 100f && usedG > 4.5f)
+            {
+                vaporActivationLogged = true;
+                Debug.Log($"[Buccaneer] wing vapor visual activation: native {nativeG:F2} G, sampled {measuredG:F2} G, speed {velocity.magnitude:F1}, altitude {altitude:F0} m.");
+            }
+            DriveWingVapor(accel, Physics.gravity, velocity, altitude, dt);
+            ReportVapor(nativeG, measuredG, usedG, velocity.magnitude, altitude, seaY, dt);
+        }
+
+        PropertyInfo localSeaY;
+        bool localSeaYResolved;
+        float LocalSeaY()
+        {
+            if (!localSeaYResolved)
+            {
+                localSeaYResolved = true;
+                var datum = aircraft ? aircraft.GetType().Assembly.GetType("Datum") : null;
+                localSeaY = datum?.GetProperty("LocalSeaY", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            }
+            try { return localSeaY != null && localSeaY.GetValue(null) is float y && !float.IsNaN(y) ? y : 0f; }
+            catch { return 0f; }
+        }
+
+        // 0.11.14 flight diagnostic: one line per 5 s window in which the load factor passed 3 G (at most 40 per spawn),
+        // so a flight log shows the G the vapor saw, the densities it produced and how many shells were drawn.
+        float vaporWindow, vaporPeakNative, vaporPeakSampled, vaporPeakUsed, vaporPeakInner, vaporPeakOuter, vaporPeakSpeed, vaporMinAltitude = float.MaxValue;
+        int vaporPeakShells, vaporReports;
+        void ReportVapor(float nativeG, float sampledG, float usedG, float speed, float altitude, float seaY, float dt)
+        {
+            if (previewHeld || vaporReports >= 40 || wingVapor == null) return;
+            vaporWindow += dt;
+            if (!float.IsNaN(usedG) && usedG > vaporPeakUsed)
+            {
+                vaporPeakUsed = usedG; vaporPeakNative = nativeG; vaporPeakSampled = sampledG; vaporPeakSpeed = speed;
+            }
+            int shells = 0; float inner = 0f, outer = 0f;
+            foreach (var s in wingVapor)
+            {
+                if (s == null || !s.blanket) continue;
+                if (s.blanket.enabled) shells++;
+                if (s.outer) outer = Mathf.Max(outer, s.density); else inner = Mathf.Max(inner, s.density);
+            }
+            vaporPeakInner = Mathf.Max(vaporPeakInner, inner);
+            vaporPeakOuter = Mathf.Max(vaporPeakOuter, outer);
+            vaporPeakShells = Mathf.Max(vaporPeakShells, shells);
+            vaporMinAltitude = Mathf.Min(vaporMinAltitude, altitude);
+            if (vaporWindow < 5f) return;
+            if (vaporPeakUsed > 3f)
+            {
+                vaporReports++;
+                Debug.Log($"[Buccaneer] vapor 5 s: peak {vaporPeakUsed:F2} G (native {vaporPeakNative:F2}, sampled {vaporPeakSampled:F2}) at {vaporPeakSpeed:F0} m/s, " +
+                          $"altitude {vaporMinAltitude:F0} m (sea y {seaY:F0}), core density inner {vaporPeakInner:F2} / outer {vaporPeakOuter:F2}, {vaporPeakShells} of {wingVapor.Length} shells drawn.");
+            }
+            vaporWindow = 0f; vaporPeakUsed = vaporPeakNative = vaporPeakSampled = vaporPeakSpeed = vaporPeakInner = vaporPeakOuter = 0f;
+            vaporPeakShells = 0; vaporMinAltitude = float.MaxValue;
+        }
+
+        // 0.11.14 (pilot: nothing visible in 5 G+ turns). 0.11.12 built the inner shells over 3.5-7.5 G and the outer over
+        // 4.5-8.5 G, so a 5 G turn reached only 0.24 / 0.03 core alpha before the soft-particle fade. Now the inner shells
+        // build over 3.5-5.5 G and the outer over 4.0-6.0 G (0.64 / 0.38 core alpha at 5 G), the mist over 4.5-6.5 G.
+        public const float VaporInnerOnset = 3.5f, VaporOuterOnset = 4.0f, VaporBuild = 2.0f, VaporMistOnset = 4.5f, VaporMistFull = 6.5f;
+
+        static float VaporRamp(float from, float to, float value) => Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(from, to, value));
+
+        static float FollowVapor(float current, float target, float dt) =>
+            Mathf.Lerp(current, target, 1f - Mathf.Exp(-dt / (target > current ? .10f : .18f)));
+
+        static void StopVapor(ParticleSystem particles)
+        {
+            if (!particles) return;
+            var renderer = particles.GetComponent<ParticleSystemRenderer>();
+            if (!renderer.enabled) return;
+            renderer.enabled = false;
+            if (particles.isPlaying || particles.particleCount > 0)
+                particles.Stop(false, ParticleSystemStopBehavior.StopEmittingAndClear);
+        }
+
+        void DriveWingVapor(Vector3 accel, Vector3 gravity, Vector3 velocity, float altitude, float dt)
+        {
+            if (previewHeld) StopVapor(transonicVapor);
+            for (int i = 0; i < wingVortices.Length; i++)
+            {
+                if (previewHeld || !vortexOwners[i] || !vortexOwners[i].IsChildOf(transform))
+                    StopVapor(wingVortices[i]);
+            }
+
+            float normalG = LoadFactor(accel, gravity, transform.up);
+            float speed = velocity.magnitude;
+            float forward = Vector3.Dot(velocity, transform.forward);
+            float aoa = Mathf.Atan2(-Vector3.Dot(velocity, transform.up), forward) * Mathf.Rad2Deg;
+            float air = VaporRamp(65f, 160f, speed) * Mathf.Lerp(.76f, 1f, VaporRamp(0f, 14f, aoa));
+            air *= (1f - .85f * VaporRamp(0f, 8000f, altitude)) * (1f - VaporRamp(8000f, 11000f, altitude));
+            if (float.IsNaN(normalG) || float.IsInfinity(normalG)) normalG = 1f;
+            if (forward <= 0f) air = 0f;
+
+            foreach (var section in wingVapor)
+            {
+                if (section == null || !section.blanket) continue;
+                bool attached = !previewHeld && section.owner && section.owner.IsChildOf(transform);
+                float onset = section.outer ? VaporOuterOnset : VaporInnerOnset;
+                float target = air * VaporRamp(onset, onset + VaporBuild, normalG);
+                section.density = attached ? FollowVapor(section.density, target, dt) : 0f;
+                if (section.density < .001f && target < .001f) section.density = 0f;
+                UpdateVaporBlanket(section, attached ? speed : 0f, dt);
+                if (!section.mist) continue;
+                float mistTarget = target * VaporRamp(VaporMistOnset, VaporMistFull, normalG);
+                section.mistDensity = attached ? FollowVapor(section.mistDensity, mistTarget, dt) : 0f;
+                if (section.mistDensity < .001f && mistTarget < .001f) section.mistDensity = 0f;
+                UpdateVaporMist(section, velocity);
+            }
+        }
+
+        void UpdateVaporBlanket(WingVapor section, float speed, float dt)
+        {
+            var renderer = section.blanket;
+            bool visible = section.density > 0f;
+            if (!visible && !renderer.enabled) return;
+            renderer.enabled = visible;
+            if (vaporBlock == null) vaporBlock = new MaterialPropertyBlock();
+            section.scroll = Mathf.Repeat(section.scroll - speed * .011f * dt, 1f);
+            float core = section.density;
+            for (int layer = 0; layer < 3; layer++)
+            {
+                float alpha = layer == 0 ? .76f * core :
+                    layer == 1 ? .60f * core * VaporRamp(.10f, .67f, core) :
+                    .48f * core * VaporRamp(.32f, .94f, core);
+                vaporBlock.SetColor(VaporColor, new Color(.94f, .97f, 1f, alpha));
+                vaporBlock.SetVector(VaporUV, new Vector4(1f, 1f, section.scroll + layer * .11f, layer * .09f));
+                renderer.SetPropertyBlock(vaporBlock, layer);
+            }
+            if (!visible) return;
+
+            // The stock URP Particles/Lit forward pass reads raw UV0. Mirror the property-block
+            // transform on a private mesh so the stock shader variant actually advects the streaks.
+            if (!section.movingMesh)
+            {
+                var filter = renderer.GetComponent<MeshFilter>();
+                section.movingMesh = Instantiate(filter.sharedMesh);
+                section.movingMesh.MarkDynamic();
+                section.baseUV = section.movingMesh.uv;
+                section.flowUV = new Vector2[section.baseUV.Length];
+                filter.sharedMesh = section.movingMesh;
+            }
+            int perLayer = section.baseUV.Length / 3;
+            for (int layer = 0; layer < 3; layer++)
+            {
+                var offset = new Vector2(section.scroll + layer * .11f, layer * .09f);
+                for (int i = layer * perLayer; i < (layer + 1) * perLayer; i++)
+                    section.flowUV[i] = section.baseUV[i] + offset;
+            }
+            section.movingMesh.SetUVs(0, section.flowUV, 0, section.flowUV.Length,
+                UnityEngine.Rendering.MeshUpdateFlags.DontRecalculateBounds);
+        }
+
+        void UpdateVaporMist(WingVapor section, Vector3 velocity)
+        {
+            var mist = section.mist;
+            var emission = mist.emission;
+            float density = section.mistDensity;
+            emission.rateOverTime = 48f * density;
+            var main = mist.main;
+            main.startColor = new Color(.94f, .97f, 1f, .22f * density);
+            if (density < .008f)
+            {
+                if (density == 0f) StopVapor(mist);
+                return;
+            }
+            var air = mist.transform.InverseTransformDirection(-velocity.normalized) * Mathf.Min(18f, .076f * velocity.magnitude);
+            var flow = mist.velocityOverLifetime;
+            flow.x = air.x;
+            flow.y = air.y;
+            flow.z = air.z;
+            mist.GetComponent<ParticleSystemRenderer>().enabled = true;
+            if (!mist.isPlaying) mist.Play(false);
+        }
+
+        void UpdateCrew()
+        {
+            if (crew == null || crewRenderers == null) return;
+            for (int i = 0; i < Mathf.Min(crew.Length, crewRenderers.Length); i++)
+            {
+                if (!crew[i] || !crewRenderers[i]) continue;
+                if (pilotEjected == null) { pilotEjected = Field(crew[i], "ejected"); pilotDead = Field(crew[i], "dead"); }
+                bool gone = pilotEjected?.GetValue(crew[i]) is bool e && e;
+                if (gone) crewRenderers[i].enabled = false;
+            }
+        }
+
+        // Every collider that belongs to this aircraft. In Complex Physics the jointed hit hulls and the crew capsule are
+        // unparented from the root, and broken sections ride on debris bodies, so walk each of those as well.
+        HashSet<Collider> AircraftColliders()
+        {
+            var all = new HashSet<Collider>(GetComponentsInChildren<Collider>(true));
+            if (damageParts != null)
+                foreach (var part in damageParts)
+                    if (part) all.UnionWith(part.GetComponentsInChildren<Collider>(true));
+            if (crewCapsule) all.UnionWith(crewCapsule.GetComponentsInChildren<Collider>(true));
+            foreach (var debris in debrisBodies)
+                if (debris) all.UnionWith(debris.GetComponentsInChildren<Collider>(true));
+            return all;
+        }
+
+        static int IgnoreAgainst(Collider own, IEnumerable<Collider> others)
+        {
+            int n = 0;
+            if (!own || !own.enabled || !own.gameObject.activeInHierarchy) return 0;
+            foreach (var other in others)
+            {
+                if (!other || other == own || !other.enabled || !other.gameObject.activeInHierarchy) continue;
+                Physics.IgnoreCollision(own, other, true);
+                n++;
+            }
+            return n;
+        }
+
+        // The crew hit capsules sit inside the forward hull and the cockpit; they only exist for the game's hit traces
+        // (Unit.RegisterHit linecasts, which IgnoreCollision does not affect), never for contacts with the airframe.
+        void IgnoreCrewCollisions()
+        {
+            if (crewColliders == null) return;
+            var all = AircraftColliders();
+            foreach (var c in crewColliders) IgnoreAgainst(c, all);
+        }
+
+        void UpdateCrewCapsule()
+        {
+            if (!crewCapsule || !Application.isPlaying) return;
+            if (crewRb == null) crewRb = Field(crewCapsule, "rb");
+            if (crewDetached == null) crewDetached = Field(crewCapsule, "detachedFromUnit");
+            var rb = crewRb?.GetValue(crewCapsule) as Rigidbody;
+            var root = GetComponent<Rigidbody>();
+            if (rb && rb != root && rb != crewBodyConfigured)
+            {
+                // Complex Physics gave the capsule its own body (welded to the forward hull). It has no volume of its
+                // own, so give it a box-like inertia for the two seats and keep its CoM on the hull's CoM node.
+                crewBodyConfigured = rb;
+                rb.centerOfMass = Vector3.zero;
+                rb.inertiaTensorRotation = Quaternion.identity;
+                rb.inertiaTensor = crewCapsuleInertia;
+                IgnoreCrewCollisions();
+                Debug.Log($"[Buccaneer] crew capsule {crewCapsule.name}: own body {rb.mass:F0} kg welded to {(crewCapsule.transform.parent ? crewCapsule.transform.parent.name : "its hull")}, " +
+                          $"{crewColliders?.Count(c => c && c.enabled) ?? 0} crew hit capsules, camera and ejection follow it.");
+            }
+            if (previewHeld && rb && rb != root && !rb.isKinematic)
+            {
+                rb.velocity = Vector3.zero; rb.angularVelocity = Vector3.zero; rb.isKinematic = true;
+            }
+            if (!crewSeparationLogged && crewDetached?.GetValue(crewCapsule) is bool gone && gone)
+            {
+                crewSeparationLogged = true;
+                Debug.Log($"[Buccaneer] crew capsule separated from the airframe (on {(rb ? rb.name : "?")}, {(rb ? rb.mass : 0f):F0} kg): the camera follows it and both crew can still eject.");
+            }
+        }
+
+        void UpdateEjectionClearance()
+        {
+            if (!Application.isPlaying || !aircraft || previewHeld) return;
+            HashSet<Collider> all = null;
+            // Jettisoned canopies: the native sequence enables ejectionCollider after reparenting the canopy node.
+            if (canopies != null)
+                foreach (var canopy in canopies)
+                {
+                    if (!canopy) continue;
+                    if (canopyCollider == null) canopyCollider = Field(canopy, "ejectionCollider");
+                    var c = canopyCollider?.GetValue(canopy) as Collider;
+                    if (!c) continue;
+                    if (!c.enabled) { ejectionIgnored.Remove(c); continue; }
+                    if (ejectionIgnored.Contains(c)) continue;
+                    if (all == null) all = AircraftColliders();
+                    int n = IgnoreAgainst(c, all);
+                    ejectionIgnored.Add(c);
+                    if (ejectionWatchUntil < 0f) ejectionWatchUntil = Time.time + 10f;
+                    Debug.Log($"[Buccaneer] ejection: jettisoned canopy {c.name} ignores {n} aircraft colliders.");
+                }
+
+            if (aircraftEjectedField == null) aircraftEjectedField = Field(aircraft, "ejected");
+            if (ejectionWatchUntil < 0f && aircraftEjectedField?.GetValue(aircraft) is bool ejected && ejected)
+                ejectionWatchUntil = Time.time + 10f;
+            if (ejectionWatchUntil < 0f || Time.time > ejectionWatchUntil) return;
+
+            // Ejecting crew: PilotDismounted rides the seat rail with its colliders off and switches the seat and pilot
+            // colliders on at the top of the rail. Catch each one as soon as it exists and again whenever it re-enables.
+            if (pilotDismountedType == null)
+            {
+                pilotDismountedType = aircraft.GetType().Assembly.GetType("PilotDismounted");
+                if (pilotDismountedType == null) return;
+                dismountedCockpit = pilotDismountedType.GetProperty("cockpitPart", Fields);
+                dismountedSeat = pilotDismountedType.GetField("ejectionSeat", Fields);
+            }
+            foreach (var found in UnityEngine.Object.FindObjectsOfType(pilotDismountedType))
+            {
+                var pd = found as Component;
+                if (!pd) continue;
+                var part = dismountedCockpit?.GetValue(pd) as Component;
+                if (!part) continue;
+                if (partParentUnit == null) partParentUnit = Field(part, "parentUnit");
+                if (!(partParentUnit?.GetValue(part) is Component owner) || owner != aircraft) continue;
+                var own = new List<Collider>(pd.GetComponentsInChildren<Collider>(true));
+                var seat = dismountedSeat?.GetValue(pd) as Component;
+                if (seat)
+                {
+                    if (seatColliderField == null) seatColliderField = Field(seat, "seatCollider");
+                    if (seatColliderField?.GetValue(seat) is Collider sc && sc) own.Add(sc);
+                    own.AddRange(seat.GetComponentsInChildren<Collider>(true));
+                }
+                foreach (var c in own)
+                {
+                    if (!c) continue;
+                    if (!c.enabled || !c.gameObject.activeInHierarchy) { ejectionIgnored.Remove(c); continue; }
+                    if (ejectionIgnored.Contains(c)) continue;
+                    if (all == null) all = AircraftColliders();
+                    int n = IgnoreAgainst(c, all);
+                    ejectionIgnored.Add(c);
+                    Debug.Log($"[Buccaneer] ejection: {pd.name} collider {c.name} ignores {n} aircraft colliders.");
+                }
+            }
+        }
+
+        void Awake()
+        {
+            InitializeAeroDimensions();
+            engineRotors = new[] { "Port Engine rotor", "Starboard Engine rotor" }
+                .Select(name => model.GetComponentsInChildren<Transform>(true).Single(t => t.name == name)).ToArray();
+            compressorBlur = new Renderer[engineRotors.Length];
+            compressorBlades = new Renderer[engineRotors.Length];
+            for (int i = 0; i < engineRotors.Length; i++)
+            {
+                var renderers = engineRotors[i].GetComponentsInChildren<Renderer>(true);
+                compressorBlur[i] = renderers.SingleOrDefault(r => r.name.EndsWith("Compressor blur disc", StringComparison.Ordinal));
+                compressorBlades[i] = renderers.SingleOrDefault(r => r.name.Contains("Compressor blades 01."));
+            }
+            if (jets != null && jets.Length > 0 && jets[0])
+            {
+                engineRpm = Field(jets[0], "rpm");
+                engineMaxRpm = Field(jets[0], "maxRPM");
+            }
+            var lens = landingLight ? landingLight.transform.Find("Landing light lens") : null;
+            landingLightLens = lens ? lens.GetComponent<Renderer>() : null;
+            if (gears != null && gears.Length != 0 && gears[0]?.station)
+            {
+                fold = Field(gears[0].station, "foldAmount");
+                compression = Field(gears[0].station, "compressionDistance");
+                steer = Field(gears[0].station, "steeringAngle");
+                groundHit = Field(gears[0].station, "hit");
+                groundDepth = Field(gears[0].station, "groundDepth");
+                BindGearBreaks();
+            }
+            if (brake) open = Field(brake, "openAmount");
+            if (highLift) flap = Field(highLift, "position");
+            if (jets != null && jets.Length != 0 && jets[0])
+            {
+                jetThrust = Field(jets[0], "maxThrust");
+                jetSpool = Field(jets[0], "thrustRatio");
+            }
+            if (blownWings != null && blownWings.Length != 0 && blownWings[0])
+                aeroArea = Field(blownWings[0], "wingArea");
+            if (massParts != null && massParts.Length > 0 && massParts[0])
+            {
+                mass = Field(massParts[0], "mass");
+                body = Field(massParts[0], "rb");
+                detached = Field(massParts[0], "detachedFromUnit");
+            }
+            if (aircraft)
+            {
+                remote = Field(aircraft, "<remoteSim>k__BackingField");
+                aircraftAccel = Field(aircraft, "accel");
+                controlInputs = Field(aircraft, "controlInputs");
+                throttle = controlInputs?.FieldType.GetField("throttle", Fields);
+                brakeInput = controlInputs?.FieldType.GetField("brake", Fields);
+                pitchInput = controlInputs?.FieldType.GetField("pitch", Fields);
+                rollInput = controlInputs?.FieldType.GetField("roll", Fields);
+                yawInput = controlInputs?.FieldType.GetField("yaw", Fields);
+            }
+            IgnoreSelfHullCollisions();
+            IgnoreCrewCollisions();
+            HookUnitInitialize();
+        }
+
+        // Hangar selection preview: AircraftSelectionMenu.SpawnPreview spawns the aircraft with Unit.networked = false,
+        // moves every collider to the ignore-collisions layer and splits jointed parts into separate rigidbodies on the
+        // first frame. Hold that preview still on its settled-gear spawn pose instead of simulating it.
+        FieldInfo networkedField;
+        bool previewHeld;
+        float spawnClock;
+        int spawnReports;
+        void FreezePreviewBodies()
+        {
+            foreach (var r in GetComponentsInChildren<Rigidbody>(true))
+            {
+                if (!r || r.isKinematic) continue;
+                r.velocity = Vector3.zero; r.angularVelocity = Vector3.zero; r.isKinematic = true;
+            }
+            if (damageParts == null) return;
+            for (int i = 0; i < damageParts.Length; i++)
+            {
+                var p = damageParts[i];
+                if (!p || !p.TryGetComponent<Rigidbody>(out var r) || r.isKinematic) continue;
+                r.velocity = Vector3.zero; r.angularVelocity = Vector3.zero; r.isKinematic = true;
+            }
+        }
+        void HoldPreview()
+        {
+            if (previewHeld || !aircraft || !Application.isPlaying) return;
+            if (networkedField == null) networkedField = Field(aircraft, "networked");
+            if (!(networkedField?.GetValue(aircraft) is bool net) || net) return;
+            FreezePreviewBodies();
+            previewHeld = true;
+            Debug.Log("[Buccaneer] Hangar preview (not networked): holding the aircraft still on its spawn pose.");
+        }
+
+        void ReportSpawn()
+        {
+            // Short diagnostic after each spawn: height, motion and gear state at about 0.5, 1.5 and 3 s.
+            if (!Application.isPlaying || spawnReports >= 3) return;
+            spawnClock += Time.fixedDeltaTime;
+            if (spawnClock < (spawnReports == 0 ? .5f : spawnReports == 1 ? 1.5f : 3f)) return;
+            spawnReports++;
+            var rb = GetComponent<Rigidbody>();
+            bool simple = aircraftSimplePhysics != null && aircraftSimplePhysics.GetValue(aircraft) is bool sp && sp;
+            int partRbs = damageParts == null ? 0 : damageParts.Count(p => p && p.GetComponent<Rigidbody>());
+            int joints = damageParts == null ? 0 : damageParts.Where(p => p).Sum(p => p.GetComponents<Joint>().Length);
+            int separated = sectionLost == null ? 0 : sectionLost.Count(lost => lost);
+            var gearText = string.Join(" ", (gears ?? Array.Empty<Gear>()).Where(g => g != null && g.station).Select(g =>
+                $"{g.visibleWheel?.name}:c={Read(compression, g.station):F3},on={((Behaviour)g.station).enabled}"));
+            Debug.Log($"[Buccaneer] spawn t={spawnClock:F1}s held={previewHeld} simple={simple} partRbs={partRbs} joints={joints} separated={separated} kinematic={(rb ? rb.isKinematic : false)} " +
+                      $"v={(rb ? rb.velocity.magnitude : 0f):F2} w={(rb ? rb.angularVelocity.magnitude : 0f):F2} mass={(rb ? rb.mass : 0f):F0} " +
+                      $"com={(rb ? rb.centerOfMass.ToString("F2") : "-")} up={transform.up.ToString("F2")} {gearText}");
+        }
+
+        // 0.6.5: the held (kinematic) hangar preview settles on its springs like a simulated one, so it sags as the loadout
+        // adds weight. Static compression per gear = load share x weight / spring rate (nose share from the centre of mass
+        // between the nose and main wheels); the held aircraft is eased down and pitched until the native gear compressions
+        // match, within limits in case the gear does not read the ground in the preview.
+        public float previewSagRate = 4f, previewSinkLimit = .35f, previewPitchLimit = 3f;
+        float previewSink, previewPitch;
+        FieldInfo springField;
+        public static Vector2 StaticCompression(float mass, float comZ, float noseZ, float mainZ, float noseSpring, float mainSpring)
+        {
+            float share = Mathf.Clamp01((comZ - mainZ) / (noseZ - mainZ));
+            float weight = mass * 9.81f;
+            return new Vector2(share * weight / Mathf.Max(1f, noseSpring), (1f - share) * weight / 2f / Mathf.Max(1f, mainSpring));
+        }
+        public bool PreviewLoad(out float total, out float comZ)
+        {
+            total = 0; comZ = 0;
+            if (mass == null || massParts == null || massCenters == null) return false;
+            float z = 0;
+            for (int i = 0; i < massParts.Length; i++)
+            {
+                if (!massParts[i] || i >= massCenters.Length || !massCenters[i]) continue;
+                float w = Read(mass, massParts[i]);
+                total += w; z += transform.InverseTransformPoint(massCenters[i].position).z * w;
+            }
+            if (total < 100f) return false;
+            comZ = z / total;
+            return true;
+        }
+        public Vector2 PreviewTargets()
+        {
+            if (gears == null || gears.Length < 3 || !gears[2].station || !PreviewLoad(out float total, out float comZ)) return Vector2.zero;
+            if (springField == null) springField = Field(gears[0].station, "springRate");
+            float noseZ = transform.InverseTransformPoint(gears[2].nativeWheel.position).z;
+            float mainZ = (transform.InverseTransformPoint(gears[0].nativeWheel.position).z + transform.InverseTransformPoint(gears[1].nativeWheel.position).z) / 2f;
+            return StaticCompression(total, comZ, noseZ, mainZ, Read(springField, gears[2].station), Read(springField, gears[0].station));
+        }
+        void PreviewSettle(float dt)
+        {
+            if (compression == null || gears == null || gears.Length < 3) return;
+            var target = PreviewTargets();
+            if (target == Vector2.zero) return;
+            float nose = Read(compression, gears[2].station);
+            float main = (Read(compression, gears[0].station) + Read(compression, gears[1].station)) / 2f;
+            float step = Mathf.Clamp01(previewSagRate * dt);
+            float sink = Mathf.Clamp(previewSink + (target.y - main) * step, -previewSinkLimit, previewSinkLimit) - previewSink;
+            float noseZ = transform.InverseTransformPoint(gears[2].nativeWheel.position).z;
+            float mainZ = (transform.InverseTransformPoint(gears[0].nativeWheel.position).z + transform.InverseTransformPoint(gears[1].nativeWheel.position).z) / 2f;
+            float wanted = Mathf.Atan2((target.x - nose) - (target.y - main), Mathf.Max(1f, noseZ - mainZ)) * Mathf.Rad2Deg * step;   // + = nose down
+            float pitch = Mathf.Clamp(previewPitch + wanted, -previewPitchLimit, previewPitchLimit) - previewPitch;
+            previewSink += sink; previewPitch += pitch;
+            var pivot = transform.TransformPoint(new Vector3(0f, 0f, mainZ));
+            transform.position -= transform.up * sink;
+            transform.RotateAround(pivot, transform.right, pitch);
+        }
+
+        void SyncAirframeMass(bool force)
+        {
+            if (mass == null || body == null || !aircraft || massParts == null || massParts.Length == 0 || !massParts[0] ||
+                (remote != null && remote.GetValue(aircraft) is bool flag && flag))
+                return;
+            if (aircraftSimplePhysics == null) aircraftSimplePhysics = Field(aircraft, "simplePhysics");
+            bool isSimple = aircraftSimplePhysics != null && aircraftSimplePhysics.GetValue(aircraft) is bool sp && sp;
+            if (!isSimple && (lastSimplePhysics || force))
+            {
+                IgnoreSelfHullCollisions();
+                IgnoreCrewCollisions();
+                crewBodyConfigured = null;   // a new Complex Physics pass rebuilds the capsule body
+            }
+            lastSimplePhysics = isSimple;
+
+            var rb = body.GetValue(massParts[0]) as Rigidbody;
+            if (!rb) return;
+
+            if (!isSimple)
+            {
+                // Complex Physics: root rb carries only the core AeroPart (dry core + core fuel + hardpoint stores).
+                // The 28 outer hit hulls carry their own dry + fuel mass on their own jointed Rigidbodies.
+                // Zero-mass parts in SetComplexPhysics() overwrite root rb.mass to 0 and ResetCenterOfMass(), so
+                // immediately restore core mass, core CoM, and scaled core inertia tensor.
+                float coreMass = Read(mass, massParts[0]);
+                if (coreMass < 100f || massCenters == null || massCenters.Length == 0 || !massCenters[0]) return;
+                Vector3 coreCoM = rb.transform.InverseTransformPoint(massCenters[0].position);
+                if (!force && massReady && !massWasSimple && Mathf.Abs(rb.mass - coreMass) < .05f &&
+                    (rb.centerOfMass - coreCoM).sqrMagnitude < 1e-4f)
+                    return;
+                float scale = Mathf.Max(.25f, coreMass / Mathf.Max(100f, coreDryMass));
+                rb.mass = coreMass;
+                rb.centerOfMass = coreCoM;
+                rb.inertiaTensorRotation = Quaternion.identity;
+                rb.inertiaTensor = new Vector3(54000f, 80000f, 31000f) * scale;
+                massReady = true;
+                massWasSimple = false;
+                return;
+            }
+
+            // Simple Physics (> 10 km LOD): sum all attached massParts merged onto root rb.
+            float total = 0f;
+            Vector3 moment = Vector3.zero;
+            for (int i = 0; i < massParts.Length; i++)
+            {
+                var part = massParts[i];
+                if (!part || !massCenters[i] || body.GetValue(part) as Rigidbody != rb ||
+                    (detached != null && detached.GetValue(part) is bool gone && gone)) continue;
+                float weight = Read(mass, part);
+                total += weight;
+                moment += rb.transform.InverseTransformPoint(massCenters[i].position) * weight;
+            }
+            if (total < 100f) return;
+            Vector3 targetCoM = moment / total;
+            if (!force && massReady && massWasSimple && Mathf.Abs(rb.mass - total) < .05f &&
+                (rb.centerOfMass - targetCoM).sqrMagnitude < 1e-4f)
+                return;
+            rb.mass = total;
+            rb.centerOfMass = targetCoM;
+            rb.inertiaTensorRotation = Quaternion.identity;
+            rb.inertiaTensor = new Vector3(218000f, 284000f, 94000f) * (total / 14806f);
+            massReady = true;
+            massWasSimple = true;
+        }
+
+        // 0.11.15 (pilot: on the Annex carrier the nose clips the deck on the way up). Hangar.SpawnAircraft places every
+        // aircraft at spawnTransform + forward x spawnOffset.z, and spawnOffset is per aircraft, so a carrier-only offset has
+        // to be applied here. The Annex aft side elevator (hangar_R1, the only Annex spot of ours that is an elevator) points
+        // the aircraft inboard; the radome and probe cleared the flight-deck edge by about 0.1 m over the 10 m climb (Unity
+        // sweep, SuperBuccaneerCarrier). Moving 1.0 m aft gives about 1.1 m at the nose; behind it is the open deck edge, and
+        // the main wheels stay on the platform. Only the simulating copy moves it, once, in the first second after spawn.
+        public const string CarrierElevatorUnit = "AssaultCarrier1";
+        public const float CarrierElevatorShiftAft = 1.0f;
+        bool carrierShiftChecked;
+        PropertyInfo spawningHangarProperty;
+        void ShiftOnCarrierElevator()
+        {
+            if (carrierShiftChecked || !aircraft || !Application.isPlaying || previewHeld) return;
+            if (spawnClock > 1f) { carrierShiftChecked = true; return; }
+            if (spawningHangarProperty == null)
+                spawningHangarProperty = aircraft.GetType().GetProperty("NetworkspawningHangar", Fields);
+            Component hangar = null;
+            try { hangar = spawningHangarProperty?.GetValue(aircraft) as Component; } catch { }
+            if (!hangar) return;   // not known yet; try again next step
+            carrierShiftChecked = true;
+            var localSim = aircraft.GetType().GetProperty("LocalSim", Fields);
+            if (localSim != null && localSim.GetValue(aircraft) is bool local && !local) return;
+            if (!(Field(hangar, "elevator")?.GetValue(hangar) is bool elevator) || !elevator) return;
+            var unit = Field(hangar, "attachedUnit")?.GetValue(hangar) as Component;
+            var definition = unit ? Field(unit, "definition")?.GetValue(unit) as UnityEngine.Object : null;
+            var key = definition ? definition.GetType().GetField("jsonKey", Fields)?.GetValue(definition) as string : null;
+            if (key != CarrierElevatorUnit) return;
+            var spawn = Field(hangar, "spawnTransform")?.GetValue(hangar) as Transform;
+            Vector3 shift = -(spawn ? spawn.forward : transform.forward) * CarrierElevatorShiftAft;
+            // The root carries every part that has no own body; part bodies made by Complex Physics are unparented.
+            var bodies = new HashSet<Rigidbody>();
+            if (damageParts != null)
+                foreach (var part in damageParts)
+                    if (part && part.TryGetComponent<Rigidbody>(out var b)) bodies.Add(b);
+            if (crewCapsule && crewCapsule.TryGetComponent<Rigidbody>(out var capsuleBody)) bodies.Add(capsuleBody);
+            transform.position += shift;
+            if (TryGetComponent<Rigidbody>(out var rootBody)) rootBody.position = transform.position;
+            int moved = 0;
+            foreach (var b in bodies)
+            {
+                if (!b || b.transform.IsChildOf(transform)) continue;
+                b.transform.position += shift;
+                b.position = b.transform.position;
+                moved++;
+            }
+            Physics.SyncTransforms();
+            Debug.Log($"[Buccaneer] carrier elevator spawn ({key} {hangar.name}): moved {CarrierElevatorShiftAft:F2} m aft with {moved} separate part bodies so the nose clears the deck edge.");
+        }
+
+        void FixedUpdate()
+        {
+            UpdateElevatorBlc();
+            ApplyDamageToAerodynamics();
+            HoldPreview();
+            ReportSpawn();
+            if (previewHeld) { FreezePreviewBodies(); UpdateCrewCapsule(); PreviewSettle(Time.fixedDeltaTime); return; }
+            ShiftOnCarrierElevator();
+            SyncAirframeMass(false);
+            UpdateCrewCapsule();
+            UpdateEjectionClearance();
+            UpdateWingLoads(Time.fixedDeltaTime);
+            UpdateLowLevelAI(Time.fixedDeltaTime);
+            UpdateAIWatch(Time.fixedDeltaTime);
+        }
+
+        // ---------------------------------------------------------------- low-level AI (runtime patch on 0.11.22)
+        // Stock AIPilotCombatModes (0.34.6 IL). targetHeight (metres above the look-ahead terrain point) is set once a second
+        // by ManageAltitude: with a ground target it settles at minimumRadarAlt - 10 (20 m for our 30), with no target it climbs
+        // 5 m/s towards 8 km, and an unguided-bomb run lofts above target + 100 m. AutoAim aims at terrain + targetHeight about
+        // 2.5 km ahead (TerrainWarningSystem caches that point for 0.5 s), and the terrain warning's 5 s path cast still pulls
+        // up on its own. Every AI mode but evasion and guns writes the throttle only in its 1 s check; our nozzles reheat from
+        // throttle 0.9 and dry thrust peaks at 0.88 (Turbojet.throttleRemap), so 0.89 is full dry power.
+        // For an AI-flown Buccaneer, on the machine that simulates it, this holds targetHeight in a low band and keeps the
+        // engines dry outside the attack. Stock behaviour is kept for air targets, the unguided-bomb loft (a toss attack),
+        // missile evasion, guns, jammer and energy weapons; a pop-up for line of sight to a target in weapon range is capped.
+        // 0.11.33 (pilot): operating band 30-60 m over land and water (was 15-45 m over land, 10-30 m over water).
+        public const float LowLevelFloorLand = 30f, LowLevelFloorWater = 30f, LowLevelCeilingLand = 60f, LowLevelCeilingWater = 60f;
+        public const float LowLevelPopUpCeiling = 300f, LowLevelAirTargetAlt = 10f, LowLevelReheatRange = 10000f, LowLevelDryThrottle = .89f;
+        // Fix 1 (pilot: "they keep changing their throttle between afterburner or MIL and it looks bad"). The AI writes throttle 1
+        // once a second; when an engine read it before the cap, afterburnerAmount rose ~6 % (smoothing 3.2/s) and the plume (lit
+        // above 0.5 %) flashed once a second, and the reheat rule flipped with every mode change. Now reheat, once triggered, is
+        // held for LowLevelReheatHold s, and while it is off every afterburner stage's throttleStart/End is moved above 1, so
+        // no throttle value can light it whatever the update order (the originals are restored when allowed or not AI-flown).
+        // Fix 2: the held height descends at most LowLevelDescentRate m/s, so entering the band from height (an air spawn at
+        // 362 m was clamped to 45 m at once) is a glide, not a bunt. One AI pushed to -3.1 G and failed a wing that way.
+        public const float LowLevelReheatHold = 8f, LowLevelDescentRate = 12f, LowLevelReheatSuppressedStart = 1.5f, LowLevelReheatSuppressedEnd = 2f;
+        float llReheatUntil = -1f, llHeld, llWaypointHeld = float.NaN; bool llHeldValid, llReheatSuppressed;
+        readonly Dictionary<object, Vector2> llStageThrottle = new Dictionary<object, Vector2>();
+        FieldInfo llNozzlesField, llStagesField, llStageStart, llStageEnd;
+        const int ModeFlyToTarget = 0, ModeBreakOff = 1, ModeBombing = 4, ModeGlideBombing = 5, ModeJammer = 6, ModeEnergy = 7,
+                  ModeMissiles = 8, ModeLaserGuided = 9, ModeGuns = 10;
+        static readonly string[] LowLevelModeNames = { "FlyingToTarget", "BreakOffAttack", "RetreatStandoff", "NoTarget", "Bombing",
+            "GlideBombing", "Jammer", "EnergyWeapon", "UsingMissiles", "UsingLaserGuided", "UsingFixedGuns" };
+        bool lowLevelResolved, lowLevelReady, lowLevelActiveLogged;
+        Type lowLevelCombatType;
+        FieldInfo llPilots, llState, llAttackMode, llEvadeMode, llTargetHeight, llCurrentTarget, llTargetObscured, llTargetDist,
+                  llWeaponInfo, llTargetRequirements, llMaxRange, llRadarAlt, llAutopilot, llTerrainWarning, llLastTerrainWaypoint;
+        float llWindow, llAltMin = float.MaxValue, llAltMax, llAltSum, llSpeedSum; int llSamples, llCapTicks, llClampTicks, llReports;
+        FieldInfo llSpeed;
+
+        void ResolveLowLevelAI()
+        {
+            lowLevelResolved = true;
+            if (!aircraft) return;
+            var asm = aircraft.GetType().Assembly;
+            lowLevelCombatType = asm.GetType("AIPilotCombatModes");
+            var unitType = asm.GetType("Unit");
+            llPilots = Field(aircraft, "pilots");
+            llState = FieldOf(asm.GetType("Pilot"), "currentState");
+            llAttackMode = FieldOf(lowLevelCombatType, "attackMode");
+            llEvadeMode = FieldOf(lowLevelCombatType, "evadeMode");
+            llTargetHeight = FieldOf(lowLevelCombatType, "targetHeight");
+            llCurrentTarget = FieldOf(lowLevelCombatType, "currentTarget");
+            llTargetObscured = FieldOf(lowLevelCombatType, "targetObscured");
+            llTargetDist = FieldOf(lowLevelCombatType, "targetDist");
+            llWeaponInfo = FieldOf(lowLevelCombatType, "currentWeaponInfo");
+            llTargetRequirements = FieldOf(asm.GetType("WeaponInfo"), "targetRequirements");
+            llMaxRange = llTargetRequirements?.FieldType.GetField("maxRange", Fields);
+            llRadarAlt = FieldOf(unitType, "radarAlt");
+            llSpeed = FieldOf(unitType, "speed");
+            llAutopilot = Field(aircraft, "autopilot");
+            llTerrainWarning = FieldOf(asm.GetType("Autopilot"), "terrainWarning");
+            llLastTerrainWaypoint = FieldOf(asm.GetType("TerrainWarningSystem"), "lastTerrainWaypoint");
+            var required = new[] { ("pilots", llPilots), ("currentState", llState), ("attackMode", llAttackMode), ("evadeMode", llEvadeMode),
+                                   ("targetHeight", llTargetHeight), ("currentTarget", llCurrentTarget), ("targetObscured", llTargetObscured),
+                                   ("targetDist", llTargetDist), ("radarAlt", llRadarAlt), ("controlInputs.throttle", throttle) };
+            var missing = required.Where(r => r.Item2 == null).Select(r => r.Item1).ToArray();
+            var optional = new[] { ("weapon maxRange", llMaxRange), ("autopilot", llAutopilot), ("terrainWarning", llTerrainWarning),
+                                   ("lastTerrainWaypoint", llLastTerrainWaypoint), ("speed", llSpeed) }
+                .Where(r => r.Item2 == null).Select(r => r.Item1).ToArray();
+            lowLevelReady = lowLevelCombatType != null && missing.Length == 0;
+            Debug.Log(lowLevelReady
+                ? $"[Buccaneer] low-level AI bound: band {LowLevelFloorLand}-{LowLevelCeilingLand} m over land, {LowLevelFloorWater}-{LowLevelCeilingWater} m over water, " +
+                  $"pop-up cap {LowLevelPopUpCeiling} m, dry throttle {LowLevelDryThrottle} outside the attack (reheat within {LowLevelReheatRange / 1000f:F0} km)" +
+                  (optional.Length > 0 ? "; not found (optional): " + string.Join(", ", optional) : ".")
+                : "[Buccaneer] low-level AI disabled; not found: " + (lowLevelCombatType == null ? "AIPilotCombatModes " : "") + string.Join(", ", missing));
+        }
+
+        // The pilot state only when an AI combat state flies this aircraft (never a player, takeoff, taxi or landing state).
+        object LowLevelCombatState()
+        {
+            if (!(llPilots.GetValue(aircraft) is Array pilots)) return null;
+            foreach (var p in pilots)
+            {
+                if (!(p is UnityEngine.Object o) || !o) continue;
+                var s = llState.GetValue(p);
+                if (s != null && lowLevelCombatType.IsInstanceOfType(s)) return s;
+            }
+            return null;
+        }
+
+        void UpdateLowLevelAI(float dt)
+        {
+            if (!Application.isPlaying || !aircraft) return;
+            if (!lowLevelResolved) ResolveLowLevelAI();
+            if (!lowLevelReady) return;
+            if (remote != null && remote.GetValue(aircraft) is bool isRemote && isRemote) return;
+            var state = LowLevelCombatState();
+            if (state == null) { llHeldValid = false; llReheatUntil = -1f; SetReheatSuppressed(false); wgActive = false; wgBankValid = false; return; }
+            int mode = Convert.ToInt32(llAttackMode.GetValue(state));
+            int evade = Convert.ToInt32(llEvadeMode.GetValue(state));
+            var target = llCurrentTarget.GetValue(state) as Component;
+            bool hasTarget = target;
+            float targetAlt = hasTarget ? Read(llRadarAlt, target) : 0f;
+            float targetDist = Read(llTargetDist, state);
+            float ownAlt = Read(llRadarAlt, aircraft);
+            bool overWater = transform.position.y - LocalSeaY() - ownAlt < 2f;   // radar altitude reads to the sea surface
+
+            // Height band.
+            string kept = evade != 0 ? "evading" : hasTarget && targetAlt > LowLevelAirTargetAlt ? "air target"
+                        : mode == ModeBombing ? "bomb loft" : mode == ModeGuns || mode == ModeJammer || mode == ModeEnergy ? "stock mode" : null;
+            float stock = Read(llTargetHeight, state), held = stock;
+            bool popUp = false;
+            if (kept == null)
+            {
+                float floor = overWater ? LowLevelFloorWater : LowLevelFloorLand;
+                float ceiling = overWater ? LowLevelCeilingWater : LowLevelCeilingLand;
+                if (hasTarget && llTargetObscured.GetValue(state) is bool obscured && obscured)
+                {
+                    float range = 0f;
+                    var weapon = llWeaponInfo?.GetValue(state);
+                    if (weapon != null && llMaxRange != null) range = Read(llMaxRange, llTargetRequirements.GetValue(weapon));
+                    if (targetDist < Mathf.Max(range, 4000f)) { ceiling = LowLevelPopUpCeiling; popUp = true; }
+                }
+                held = Mathf.Clamp(stock, floor, ceiling);
+                // Descend gently into the band (climbs, the floor and the stock's own steps are not limited).
+                if (!llHeldValid) { llHeld = Mathf.Max(stock, floor); llHeldValid = true; }
+                if (held < llHeld) held = Mathf.Max(held, llHeld - LowLevelDescentRate * dt);
+                llHeld = held;
+                if (held != stock)
+                {
+                    llTargetHeight.SetValue(state, held);
+                    llClampTicks++;
+                    // The look-ahead point is cached for 0.5 s; let the next AutoAim aim at the held height at once.
+                    if (llLastTerrainWaypoint != null && (float.IsNaN(llWaypointHeld) || Mathf.Abs(held - llWaypointHeld) > 3f))
+                    {
+                        var autopilot = llAutopilot?.GetValue(aircraft);
+                        var warning = autopilot != null ? llTerrainWarning?.GetValue(autopilot) : null;
+                        if (warning != null) { llLastTerrainWaypoint.SetValue(warning, -1000f); llWaypointHeld = held; }
+                    }
+                }
+            }
+            else { llHeldValid = false; llWaypointHeld = float.NaN; }
+
+            UpdateWaterGuard(state, ownAlt, overWater, dt);
+
+            // Dry power outside the attack run, the egress and evasion.
+            bool wantReheat = evade != 0 || mode == ModeBreakOff || mode == ModeBombing || mode == ModeGlideBombing || mode == ModeMissiles ||
+                              mode == ModeLaserGuided || mode == ModeGuns || mode == ModeJammer || mode == ModeEnergy ||
+                              (mode == ModeFlyToTarget && hasTarget && targetDist < LowLevelReheatRange);
+            float now = Time.timeSinceLevelLoad;
+            if (wantReheat) llReheatUntil = now + LowLevelReheatHold;
+            bool reheat = now < llReheatUntil;
+            SetReheatSuppressed(!reheat);
+            var inputs = controlInputs.GetValue(aircraft);
+            if (!reheat && inputs != null && Read(throttle, inputs) > LowLevelDryThrottle)
+            {
+                throttle.SetValue(inputs, LowLevelDryThrottle);
+                llCapTicks++;
+            }
+
+            if (!lowLevelActiveLogged)
+            {
+                lowLevelActiveLogged = true;
+                Debug.Log($"[Buccaneer] low-level AI active: {ModeName(mode)}, target height {stock:F0} -> {held:F0} m, radar alt {ownAlt:F0} m, over {(overWater ? "water" : "land")}.");
+            }
+            ReportLowLevel(dt, mode, evade, kept, popUp, overWater, stock, held, ownAlt, reheat);
+        }
+
+        static string ModeName(int mode) => mode >= 0 && mode < LowLevelModeNames.Length ? LowLevelModeNames[mode] : mode.ToString();
+
+        // Moves every afterburner stage's throttle window above 1 (suppressed) or back to its prefab values.
+        void SetReheatSuppressed(bool suppressed)
+        {
+            if (suppressed == llReheatSuppressed || jets == null) return;
+            llReheatSuppressed = suppressed;
+            foreach (var jet in jets)
+            {
+                if (!jet) continue;
+                llNozzlesField = llNozzlesField ?? Field(jet, "nozzles");
+                if (!(llNozzlesField?.GetValue(jet) is Array nozzles)) continue;
+                foreach (var n in nozzles)
+                {
+                    if (!(n is Component nozzle) || !nozzle) continue;
+                    llStagesField = llStagesField ?? Field(nozzle, "afterburners");
+                    if (!(llStagesField?.GetValue(nozzle) is IList stages)) continue;
+                    foreach (var stage in stages)
+                    {
+                        if (stage == null) continue;
+                        llStageStart = llStageStart ?? stage.GetType().GetField("throttleStart", Fields);
+                        llStageEnd = llStageEnd ?? stage.GetType().GetField("throttleEnd", Fields);
+                        if (llStageStart == null || llStageEnd == null) return;
+                        if (!llStageThrottle.TryGetValue(stage, out var original))
+                            llStageThrottle[stage] = original = new Vector2(Read(llStageStart, stage, .9f), Read(llStageEnd, stage, 1f));
+                        llStageStart.SetValue(stage, suppressed ? LowLevelReheatSuppressedStart : original.x);
+                        llStageEnd.SetValue(stage, suppressed ? LowLevelReheatSuppressedEnd : original.y);
+                    }
+                }
+            }
+        }
+
+        // ---------------------------------------------------------------- 0.11.33 low-wing water guard
+        // Pilot: "If radar altitude, sink rate, and bank predict that the low wing will get too close to the water in the next
+        // 3-4 seconds, have the combat AI command a climb and reduce bank. Keep that override active until the jet is climbing
+        // and has regained clearance." Over water, every step, the lower wingtip's height is predicted at 0.25 s steps over
+        // WaterGuardLookAhead s: radar altitude + vertical speed x t - half span x |sin(bank + roll rate x t)|, the bank held
+        // within +/-90 deg. Below WaterGuardMinTip m the guard takes over, and it stays on until the jet climbs at least
+        // WaterGuardReleaseClimb m/s with the low tip WaterGuardReleaseTip m up and the prediction clear (or leaves the water).
+        // It acts through the stock terrain warning (0.34.6 AutopilotPlane.AutoAim IL): TerrainWarningSystem.urgency adds
+        // urgency x 100 m of "up" to the aim point unless the state's ignoreCollision is set, which is held off meanwhile and
+        // restored after. AutoAim rolls towards the aim point (roll error = bank minus the aim point's angle about the flight
+        // path) and scales the pitch command by 1 -> 0.1 with the roll error, so it levels first and then pulls; the G limiter
+        // still caps the pull. The urgency is sized so the aim point's lateral offset (Autopilot.waypointDelta, last step,
+        // without our own share) allows at most WaterGuardMaxBank of bank, at least WaterGuardUrgencyMin, plus
+        // WaterGuardUrgencyPerMetre for each metre the predicted tip falls short. The stock check rewrites urgency every 0.5 s,
+        // so it is set again every step. On release the held height starts from the current altitude (12 m/s descent cap).
+        public const float WaterGuardLookAhead = 3.5f, WaterGuardStep = .25f, WaterGuardMinTip = 10f, WaterGuardReleaseTip = 20f,
+                           WaterGuardReleaseClimb = 1f, WaterGuardMaxBank = 20f, WaterGuardUrgencyMin = 10f,
+                           WaterGuardUrgencyPerMetre = 2f, WaterGuardUrgencyMax = 100f;
+        bool wgActive, wgSavedIgnore, wgBankValid, wgResolved; int wgLines, wgTicks, wgEngaged;
+        float wgHalfSpan, wgPrevBank, wgStart, wgPeakUrgency, wgMinTipSeen;
+        FieldInfo wgUrgency, wgIgnoreCollision, wgWaypointDelta;
+        public bool WaterGuardActive => wgActive;
+
+        // Half span from the mesh bounds in aircraft space (the outermost vertex extent of any renderer).
+        float WingHalfSpan()
+        {
+            if (wgHalfSpan > 0f) return wgHalfSpan;
+            float x = 0f;
+            foreach (var mf in GetComponentsInChildren<MeshFilter>(true))
+            {
+                var mesh = mf.sharedMesh; if (!mesh) continue;
+                var r = mf.GetComponent<MeshRenderer>(); if (!r) continue;
+                var b = mesh.bounds;
+                for (int c = 0; c < 8; c++)
+                {
+                    var corner = b.center + Vector3.Scale(b.extents, new Vector3((c & 1) == 0 ? -1 : 1, (c & 2) == 0 ? -1 : 1, (c & 4) == 0 ? -1 : 1));
+                    x = Mathf.Max(x, Mathf.Abs(transform.InverseTransformPoint(mf.transform.TransformPoint(corner)).x));
+                }
+            }
+            wgHalfSpan = x > 1f ? x : 6.7f;
+            return wgHalfSpan;
+        }
+
+        // Signed bank in degrees (positive = starboard wing down), within +/-90.
+        float BankDegrees() => Mathf.Asin(Mathf.Clamp(-transform.right.y, -1f, 1f)) * Mathf.Rad2Deg;
+
+        public static float PredictLowTip(float alt, float climb, float bank, float rollRate, float halfSpan, float lookAhead, float step)
+        {
+            float low = float.MaxValue;
+            for (float t = 0f; t <= lookAhead + 1e-4f; t += step)
+            {
+                float phi = Mathf.Clamp(bank + rollRate * t, -90f, 90f);
+                low = Mathf.Min(low, alt + climb * t - halfSpan * Mathf.Abs(Mathf.Sin(phi * Mathf.Deg2Rad)));
+            }
+            return low;
+        }
+
+        void UpdateWaterGuard(object state, float ownAlt, bool overWater, float dt)
+        {
+            if (!wgResolved)
+            {
+                wgResolved = true;
+                var asm = aircraft.GetType().Assembly;
+                wgUrgency = FieldOf(asm.GetType("TerrainWarningSystem"), "urgency");
+                wgIgnoreCollision = FieldOf(lowLevelCombatType, "ignoreCollision");
+                wgWaypointDelta = FieldOf(asm.GetType("Autopilot"), "waypointDelta");
+                Debug.Log($"[Buccaneer] water guard {(wgUrgency != null && wgIgnoreCollision != null && llTerrainWarning != null ? "bound" : "DISABLED (fields missing)")}: " +
+                          $"half span {WingHalfSpan():F2} m, low tip under {WaterGuardMinTip} m within {WaterGuardLookAhead} s, release at {WaterGuardReleaseClimb} m/s climb and {WaterGuardReleaseTip} m tip, bank <= {WaterGuardMaxBank} deg.");
+            }
+            if (wgUrgency == null || wgIgnoreCollision == null || llTerrainWarning == null) return;
+            var rb = GetComponent<Rigidbody>();
+            if (!rb) return;
+            float bank = BankDegrees();
+            float rollRate = wgBankValid && dt > 0f ? Mathf.Clamp((bank - wgPrevBank) / dt, -360f, 360f) : 0f;
+            wgPrevBank = bank; wgBankValid = true;
+            float climb = rb.velocity.y, half = WingHalfSpan();
+            float tipNow = ownAlt - half * Mathf.Abs(Mathf.Sin(bank * Mathf.Deg2Rad));
+            float predicted = PredictLowTip(ownAlt, climb, bank, rollRate, half, WaterGuardLookAhead, WaterGuardStep);
+            float now = Time.timeSinceLevelLoad;
+
+            if (!wgActive)
+            {
+                if (!overWater || predicted >= WaterGuardMinTip) return;
+                wgActive = true; wgEngaged++; wgStart = now; wgPeakUrgency = 0f; wgMinTipSeen = tipNow;
+                wgSavedIgnore = wgIgnoreCollision.GetValue(state) is bool ig && ig;
+                if (wgLines++ < 40)
+                    Debug.Log($"[Buccaneer] water guard ON: radar alt {ownAlt:F1} m, vertical speed {climb:F1} m/s, bank {bank:F0} deg, roll rate {rollRate:F0} deg/s, " +
+                              $"low tip {tipNow:F1} m now, {predicted:F1} m predicted within {WaterGuardLookAhead} s.");
+            }
+            wgMinTipSeen = Mathf.Min(wgMinTipSeen, tipNow);
+            if (!overWater || (climb >= WaterGuardReleaseClimb && tipNow >= WaterGuardReleaseTip && predicted >= WaterGuardMinTip))
+            {
+                wgActive = false;
+                wgIgnoreCollision.SetValue(state, wgSavedIgnore);
+                llHeld = Mathf.Max(llHeld, ownAlt); llHeldValid = true;
+                if (wgLines++ < 40)
+                    Debug.Log($"[Buccaneer] water guard off after {now - wgStart:F1} s ({(overWater ? "climbing and clear" : "left the water")}): radar alt {ownAlt:F1} m, " +
+                              $"climb {climb:F1} m/s, bank {bank:F0} deg, low tip {tipNow:F1} m (lowest {wgMinTipSeen:F1} m), peak urgency {wgPeakUrgency:F0}.");
+                return;
+            }
+
+            var autopilot = llAutopilot?.GetValue(aircraft);
+            var warning = autopilot != null ? llTerrainWarning.GetValue(autopilot) : null;
+            if (warning == null) return;
+            float current = Read(wgUrgency, warning);
+            var dir = rb.velocity.sqrMagnitude > 1f ? rb.velocity.normalized : transform.forward;
+            var delta = wgWaypointDelta?.GetValue(autopilot) is Vector3 d && d.sqrMagnitude > 1f ? d : dir * 1000f;
+            var perp = Vector3.ProjectOnPlane(delta, dir);
+            var side = Vector3.Cross(Vector3.up, dir);
+            float lateral = side.sqrMagnitude > 1e-6f ? Mathf.Abs(Vector3.Dot(perp, side.normalized)) : 0f;
+            // AutoAim's urgency x 100 m of world up shows across the flight path as x (1 - dir.y^2) in the vertical
+            float upShare = Mathf.Max(.2f, 1f - dir.y * dir.y);
+            float vertical = Vector3.Dot(perp, Vector3.up) - Mathf.Max(current, 0f) * 100f * upShare;
+            float needed = (lateral / Mathf.Tan(WaterGuardMaxBank * Mathf.Deg2Rad) - vertical) / (100f * upShare);
+            float urgency = Mathf.Clamp(Mathf.Max(WaterGuardUrgencyMin, needed) + WaterGuardUrgencyPerMetre * Mathf.Max(0f, WaterGuardMinTip - predicted),
+                                        WaterGuardUrgencyMin, WaterGuardUrgencyMax);
+            wgUrgency.SetValue(warning, urgency);
+            wgIgnoreCollision.SetValue(state, false);
+            wgPeakUrgency = Mathf.Max(wgPeakUrgency, urgency);
+            wgTicks++;
+        }
+
+        // ---------------------------------------------------------------- AI watch (diagnostic, runtime patch on 0.11.22)
+        // Pilot report: "the AI is bailing during flight or refuses to take off and bails on runway". Stock bail paths (0.34.6 IL):
+        // taxi: any core damage (Taxi_OnTakeDamage), cockpit roll |cockpit.right . up| > 0.05 on the 5 s check (EjectCheck),
+        // stuck 30 s (speed) or 60 s (yaw); takeoff: any core damage (Takeoff_OnTakeDamage), below 1 m/s for 12 s, airbase lost;
+        // combat: above 40 m radar alt with cockpit.forward . velocity < 0 or more than 12 % of parts detached, stopped on the
+        // ground, cockpit under the sea; any state: pilot HP <= 0 (G damage (g^2 - 400) x 0.007 per step above 20 G, measured on
+        // the crew capsule's own body) disables the aircraft and ejects. This logs which one fired, so the fix can be exact.
+        bool watchResolved, watchAiSeen; int watchLines; string watchState = "";
+        FieldInfo wHitPoints, wEjected, wDead, wAccel, wDisplayName, wCockpit, wTracker, wDetachedRatio,
+                  wTaxiStuckSpeed, wTaxiStuckYaw, wTaxiDisembarking, wTakeoffStuck;
+        float[] watchHp; bool[] watchOut;
+        float watchPeakG, watchPrevPeakG, watchPeakRoll, watchPrevPeakRoll, watchWindow;
+        string watchCoreDamage; float watchCoreDamageTime = -1f, watchRollTime = -10f; int watchRollLines;
+
+        void WatchLog(string text) { if (watchLines++ < 150) Debug.Log("[Buccaneer] AI watch: " + text); }
+
+        // Round 2 (log of 2026-11-29 00:15): an air-spawned AI in combat ejected with no stock combat bail condition true
+        // (radar alt 92 m, cockpit fwd.vel +0.99, 0 % detached, HP 100/100, G peak 2.8), and a taxiing AI never moved and
+        // disembarked after ~30 s. A logging-only Harmony prefix on Aircraft.StartEjectionSequence (HarmonyX 2.9 ships with
+        // BepInEx; reached by reflection, no compile-time reference) prints the calling method for our aircraft, and the taxi
+        // and takeoff states' own fields are dumped every 5 s. Neither changes any behaviour.
+        static bool ejectionTraceTried;
+        static void HookEjectionTrace(Component aircraftComponent)
+        {
+            if (ejectionTraceTried || !aircraftComponent) return;
+            ejectionTraceTried = true;
+            try
+            {
+                var target = aircraftComponent.GetType().GetMethod("StartEjectionSequence", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
+                var harmonyAsm = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == "0Harmony");
+                var harmonyType = harmonyAsm?.GetType("HarmonyLib.Harmony");
+                var methodType = harmonyAsm?.GetType("HarmonyLib.HarmonyMethod");
+                var prefixInfo = typeof(Systems).GetMethod(nameof(EjectionTracePrefix), BindingFlags.Static | BindingFlags.NonPublic);
+                if (target == null || harmonyType == null || methodType == null || prefixInfo == null)
+                {
+                    Debug.Log($"[Buccaneer] AI watch: ejection trace not installed (StartEjectionSequence {target != null}, 0Harmony {harmonyAsm != null}).");
+                    return;
+                }
+                var harmony = Activator.CreateInstance(harmonyType, "superbuccaneer.aiwatch.ejectiontrace");
+                var prefix = Activator.CreateInstance(methodType, prefixInfo);
+                var patch = harmonyType.GetMethods().First(m => m.Name == "Patch" && m.GetParameters().Length >= 2 &&
+                                                                m.GetParameters()[0].ParameterType == typeof(MethodBase));
+                var args = new object[patch.GetParameters().Length];
+                args[0] = target; args[1] = prefix;
+                patch.Invoke(harmony, args);
+                Debug.Log($"[Buccaneer] AI watch: ejection trace installed on {target.DeclaringType?.Name}.{target.Name} ({harmonyAsm.GetName().Version}).");
+            }
+            catch (Exception e) { Debug.Log("[Buccaneer] AI watch: ejection trace failed: " + (e.InnerException ?? e).Message); }
+        }
+
+        static void EjectionTracePrefix(Component __instance)
+        {
+            try
+            {
+                var sys = __instance ? __instance.GetComponent<Systems>() : null;
+                if (!sys) return;
+                string dump = sys.watchStateDump != null ? " Last state fields: " + sys.watchStateDump : "";
+                Debug.Log($"[Buccaneer] AI watch: StartEjectionSequence called in state {sys.watchState}; {sys.WatchKinematics()}.{dump}\n" +
+                          new System.Diagnostics.StackTrace(1, false));
+            }
+            catch { }
+        }
+
+        // Every bool, number, string and Unity object field of a pilot state, for the taxi and takeoff dumps.
+        static string DumpFields(object state)
+        {
+            var parts = new List<string>();
+            for (var t = state.GetType(); t != null && t != typeof(object); t = t.BaseType)
+                foreach (var f in t.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+                {
+                    if (f.Name.StartsWith("<", StringComparison.Ordinal) || f.Name == "fixedUpdateStateMarker") continue;
+                    object v; try { v = f.GetValue(state); } catch { continue; }
+                    string s = null;
+                    if (v is bool b) s = b ? "true" : "false";
+                    else if (v is float fl) s = fl.ToString("G4");
+                    else if (v is int i) s = i.ToString();
+                    else if (v is string str) s = "\"" + str + "\"";
+                    else if (v is UnityEngine.Object uo) s = uo ? uo.name : "null";
+                    else if (v == null && !f.FieldType.IsValueType) s = "null";
+                    else if (f.FieldType.IsGenericType && f.FieldType.GetGenericTypeDefinition() == typeof(Nullable<>)) s = v == null ? "none" : "set";
+                    if (s != null) parts.Add(f.Name + "=" + s);
+                }
+            return string.Join(", ", parts);
+        }
+        string watchStateDump; float watchDumpTime = -10f;
+
+        void NoteCoreDamage(object data)
+        {
+            try
+            {
+                var parts = new List<string>();
+                foreach (var f in data.GetType().GetFields(Fields))
+                {
+                    var v = f.GetValue(data);
+                    float x = v is float fl ? fl : float.NaN;
+                    if (float.IsNaN(x) && v != null)
+                    {
+                        var inner = v.GetType().GetField("value", Fields) ?? v.GetType().GetFields(Fields).FirstOrDefault(g => g.FieldType == typeof(float));
+                        if (inner != null && inner.GetValue(v) is float fi) x = fi;
+                        else { var conv = v.GetType().GetMethod("op_Implicit", new[] { v.GetType() }); if (conv != null && conv.ReturnType == typeof(float)) x = (float)conv.Invoke(null, new[] { v }); }
+                    }
+                    if (!float.IsNaN(x) && x != 0f) parts.Add($"{f.Name} {x:G4}");
+                }
+                watchCoreDamage = parts.Count > 0 ? string.Join(", ", parts) : "(no damage fields)";
+                watchCoreDamageTime = Time.timeSinceLevelLoad;
+                if (watchState.StartsWith("AIPilotTaxi", StringComparison.Ordinal) || watchState.StartsWith("AIPilotTakeoff", StringComparison.Ordinal))
+                    WatchLog($"core damage during {watchState} (the stock state bails on any core damage): {watchCoreDamage}; {WatchKinematics()}.");
+            }
+            catch (Exception e) { WatchLog("core damage event could not be read: " + e.Message); }
+        }
+
+        string WatchKinematics()
+        {
+            var rb = GetComponent<Rigidbody>();
+            float speed = rb ? rb.velocity.magnitude : 0f;
+            float radar = llRadarAlt != null ? Read(llRadarAlt, aircraft) : float.NaN;
+            var cockpit = wCockpit?.GetValue(aircraft) as Component;
+            float roll = cockpit ? Mathf.Abs(Vector3.Dot(cockpit.transform.right, Vector3.up)) : float.NaN;
+            float fwd = cockpit && rb && speed > .5f ? Vector3.Dot(cockpit.transform.forward, rb.velocity.normalized) : float.NaN;
+            return $"speed {speed:F1} m/s, radar alt {radar:F1} m, cockpit roll {roll:F3} (taxi limit 0.05), cockpit fwd.vel {fwd:F2}";
+        }
+
+        void UpdateAIWatch(float dt)
+        {
+            if (!Application.isPlaying || !aircraft || previewHeld) return;
+            if (!lowLevelResolved) ResolveLowLevelAI();
+            if (llPilots == null || llState == null) return;
+            if (remote != null && remote.GetValue(aircraft) is bool isRemote && isRemote) return;
+            if (!(llPilots.GetValue(aircraft) is Array pilots) || pilots.Length == 0) return;
+            if (!watchResolved)
+            {
+                watchResolved = true;
+                var asm = aircraft.GetType().Assembly;
+                var pilotType = asm.GetType("Pilot");
+                wHitPoints = FieldOf(pilotType, "hitPoints"); wEjected = FieldOf(pilotType, "ejected"); wDead = FieldOf(pilotType, "dead");
+                wAccel = FieldOf(pilotType, "accel");
+                wDisplayName = FieldOf(asm.GetType("PilotBaseState"), "stateDisplayName");
+                wCockpit = Field(aircraft, "cockpit"); wTracker = Field(aircraft, "partDamageTracker");
+                wDetachedRatio = FieldOf(asm.GetType("PartDamageTracker"), "detachedRatio");
+                var taxi = asm.GetType("AIPilotTaxiState");
+                wTaxiStuckSpeed = FieldOf(taxi, "stuckTimerSpeed"); wTaxiStuckYaw = FieldOf(taxi, "stuckTimerYaw"); wTaxiDisembarking = FieldOf(taxi, "disembarking");
+                wTakeoffStuck = FieldOf(asm.GetType("AIPilotTakeoffState"), "stuckTimer");
+                watchHp = new float[pilots.Length]; watchOut = new bool[pilots.Length];
+                for (int i = 0; i < pilots.Length; i++) watchHp[i] = pilots.GetValue(i) is UnityEngine.Object o && o ? Read(wHitPoints, o, 100f) : 100f;
+            }
+
+            // The flying pilot's state (pilot 0), and the last state of any AI seen on this aircraft.
+            var p0 = pilots.GetValue(0) as UnityEngine.Object;
+            var stateObj = p0 ? llState.GetValue(p0) : null;
+            string state = stateObj?.GetType().Name ?? "none";
+            if (state.StartsWith("AI", StringComparison.Ordinal)) watchAiSeen = true;
+            if (!watchAiSeen) return;
+            HookEjectionTrace(aircraft);
+            if (stateObj != null && (state.StartsWith("AIPilotTaxi", StringComparison.Ordinal) || state.StartsWith("AIPilotTakeoff", StringComparison.Ordinal)) &&
+                Time.timeSinceLevelLoad - watchDumpTime >= 5f)
+            {
+                watchDumpTime = Time.timeSinceLevelLoad;
+                try { watchStateDump = DumpFields(stateObj); } catch (Exception e) { watchStateDump = "(dump failed: " + e.Message + ")"; }
+                var inputs = controlInputs?.GetValue(aircraft);
+                WatchLog($"{state} fields: {watchStateDump}; throttle {Read(throttle, inputs):F2}, brake {Read(brakeInput, inputs):F2}; {WatchKinematics()}.");
+            }
+            if (state != watchState)
+            {
+                string shown = stateObj != null && wDisplayName != null ? wDisplayName.GetValue(stateObj) as string : null;
+                WatchLog($"state {(watchState.Length > 0 ? watchState : "start")} -> {state}{(string.IsNullOrEmpty(shown) ? "" : " (\"" + shown + "\")")}; {WatchKinematics()}.");
+                watchState = state;
+            }
+
+            // Peaks over the last 5-10 s: capsule G (the value the game uses for pilot G damage) and cockpit roll.
+            float g = p0 && wAccel != null && wAccel.GetValue(p0) is Vector3 a ? a.magnitude : 0f;
+            var cockpit = wCockpit?.GetValue(aircraft) as Component;
+            float roll = cockpit ? Mathf.Abs(Vector3.Dot(cockpit.transform.right, Vector3.up)) : 0f;
+            watchPeakG = Mathf.Max(watchPeakG, g); watchPeakRoll = Mathf.Max(watchPeakRoll, roll);
+            watchWindow += dt;
+            if (watchWindow >= 5f) { watchPrevPeakG = watchPeakG; watchPrevPeakRoll = watchPeakRoll; watchPeakG = 0f; watchPeakRoll = 0f; watchWindow = 0f; }
+            if (state.StartsWith("AIPilotTaxi", StringComparison.Ordinal) && roll > .04f && watchRollLines < 10 && Time.timeSinceLevelLoad - watchRollTime > 1f)
+            {
+                watchRollLines++; watchRollTime = Time.timeSinceLevelLoad;
+                WatchLog($"cockpit roll {roll:F3} in taxi (the 5 s check bails above 0.05); {WatchKinematics()}.");
+            }
+
+            for (int i = 0; i < pilots.Length && i < watchHp.Length; i++)
+            {
+                if (!(pilots.GetValue(i) is UnityEngine.Object pi) || !pi) continue;
+                float hp = Read(wHitPoints, pi, watchHp[i]);
+                if (hp < watchHp[i] - .01f)
+                    WatchLog($"crew {i + 1} hurt: HP {watchHp[i]:F1} -> {hp:F1}, capsule G now {g:F1} / 5 s peak {Mathf.Max(watchPeakG, watchPrevPeakG):F1} (pilot G damage starts at 20 G), state {state}.");
+                watchHp[i] = hp;
+                bool outNow = (wEjected?.GetValue(pi) is bool ej && ej) || (wDead?.GetValue(pi) is bool dd && dd);
+                if (outNow && !watchOut[i])
+                {
+                    watchOut[i] = true;
+                    string timers = "";
+                    if (stateObj != null && state.StartsWith("AIPilotTaxi", StringComparison.Ordinal))
+                        timers = $", taxi stuck speed {Read(wTaxiStuckSpeed, stateObj):F1}/30 s, yaw {Read(wTaxiStuckYaw, stateObj):F1}/60 s, disembarking {wTaxiDisembarking?.GetValue(stateObj)}";
+                    if (stateObj != null && state.StartsWith("AIPilotTakeoff", StringComparison.Ordinal))
+                        timers = $", takeoff stuck {Read(wTakeoffStuck, stateObj):F1}/12 s";
+                    var tracker = wTracker?.GetValue(aircraft);
+                    float detached = tracker != null ? Read(wDetachedRatio, tracker) : float.NaN;
+                    string core = watchCoreDamageTime >= 0f ? $"{watchCoreDamage} {Time.timeSinceLevelLoad - watchCoreDamageTime:F1} s ago" : "none";
+                    WatchLog($"crew {i + 1} {(wDead?.GetValue(pi) is bool d2 && d2 ? "dead" : "out")} in state {state}; {WatchKinematics()}; HP {string.Join("/", watchHp.Select(h => h.ToString("F0")))}, " +
+                             $"capsule G peak {Mathf.Max(watchPeakG, watchPrevPeakG):F1}, cockpit roll peak {Mathf.Max(watchPeakRoll, watchPrevPeakRoll):F3}, detached {detached:P0} (combat bails above 12 % over 40 m), " +
+                             $"last core damage {core}{timers}.{(watchStateDump != null ? " Last taxi/takeoff fields: " + watchStateDump : "")}");
+                }
+            }
+        }
+
+        // Flight diagnostic: one line per 10 s of AI flight (at most 60 per spawn).
+        void ReportLowLevel(float dt, int mode, int evade, string kept, bool popUp, bool overWater, float stock, float held, float ownAlt, bool reheat)
+        {
+            if (llReports >= 60) return;
+            llWindow += dt; llSamples++;
+            llAltMin = Mathf.Min(llAltMin, ownAlt); llAltMax = Mathf.Max(llAltMax, ownAlt); llAltSum += ownAlt;
+            llSpeedSum += Read(llSpeed, aircraft);
+            if (llWindow < 10f) return;
+            llReports++;
+            Debug.Log($"[Buccaneer] low-level AI 10 s: {ModeName(mode)}{(evade != 0 ? " evade " + evade : "")}{(kept != null ? " (stock: " + kept + ")" : "")}{(popUp ? " pop-up" : "")}, " +
+                      $"over {(overWater ? "water" : "land")}, target height {stock:F0} -> {held:F0} m, radar alt {llAltMin:F0}/{llAltSum / llSamples:F0}/{llAltMax:F0} m (min/mean/max), " +
+                      $"speed {llSpeedSum / llSamples:F0} m/s, reheat {(reheat ? "allowed" : "off")}, throttle capped {llCapTicks}, height held {llClampTicks} of {llSamples} steps, " +
+                      $"water guard {wgTicks} steps ({wgEngaged} engagements so far).");
+            llWindow = 0f; llSamples = 0; llAltMin = float.MaxValue; llAltMax = 0f; llAltSum = 0f; llSpeedSum = 0f; llCapTicks = 0; llClampTicks = 0; wgTicks = 0;
+        }
+
+        // ---------------------------------------------------------------- 0.11.18 wing structure and flex
+        // The native wing lift acts on the core body (the lift AeroParts are massless), so the wing joints only ever carry the
+        // sections' own inertia and can never fail from G. This models the bending at four stations (port root, port outer cut,
+        // starboard root, starboard outer cut): lift outboard of the station (elliptic share of n x W / 2, capped by what the wing
+        // can lift at this speed) minus the inertia of every section outboard of it (dry + fuel + pylon stores, the parts' native
+        // mass). Above wingLimitRatio of the ultimate moment the station's hull takes overstress damage (native HP, so the
+        // damage stages and the breakaway follow); at the ultimate it fails. The same root moment bends the outer wing visually.
+        [SerializeField] Component[] wingStationParts;
+        [SerializeField] float[] wingStationX, wingStationLiftFraction, wingStationLiftArm, wingStationUltimate;
+        [SerializeField] Component[] wingLoadParts;
+        [SerializeField] Transform[] wingLoadCenters;
+        [SerializeField] int[] wingLoadStation;
+        [SerializeField] Transform[] wingFlexSections;
+        [SerializeField] Vector3[] wingFlexPivots, wingFlexAxes, wingFlexRestPositions;
+        [SerializeField] Quaternion[] wingFlexRestRotations;
+        [SerializeField] float[] wingFlexDegreesAtLimit;
+        [SerializeField] int[] wingFlexStation;
+        public float wingLimitRatio = 1f / 1.5f, wingNegativeStrength = .45f, wingDamageRate = .3f, wingStallSpeed = 62.5f;
+        public float wingFailureHold = .1f, wingLoadLag = .12f, wingFlexLag = .08f;
+        Transform[] wingFlexParents;
+        float[] wingStationRatio, wingStationDamage, wingStationOverTime, wingFlexShown;
+        bool[] wingStationFailed;
+        Vector3 wingLoadVelocity; float wingLoadTime = -1f, wingLoadG = 1f, wingLoadReport;
+        public float WingLoadFactor => wingLoadG;
+        public float WingStationRatio(int station) => wingStationRatio != null && station >= 0 && station < wingStationRatio.Length ? wingStationRatio[station] : 0f;
+
+        public void ConfigureWingLoads(Component[] stationParts, float[] stationX, float[] liftFraction, float[] liftArm, float[] ultimate,
+                                       Component[] loadParts, Transform[] loadCenters, int[] loadStation)
+        {
+            wingStationParts = stationParts; wingStationX = stationX; wingStationLiftFraction = liftFraction; wingStationLiftArm = liftArm;
+            wingStationUltimate = ultimate; wingLoadParts = loadParts; wingLoadCenters = loadCenters; wingLoadStation = loadStation;
+        }
+
+        public void ConfigureWingFlex(Transform[] sections, Vector3[] pivots, Vector3[] axes, float[] degreesAtLimit, int[] station)
+        {
+            wingFlexSections = sections; wingFlexPivots = pivots; wingFlexAxes = axes; wingFlexDegreesAtLimit = degreesAtLimit; wingFlexStation = station;
+            wingFlexRestPositions = sections.Select(t => t.localPosition).ToArray();
+            wingFlexRestRotations = sections.Select(t => t.localRotation).ToArray();
+        }
+
+        // Lift the wing actually makes: n x W x g, but never more than the wing can lift at this speed (1 g at the stall speed).
+        public static float WingLift(float loadFactor, float mass, float speed, float stallSpeed)
+        {
+            float demand = loadFactor * mass * 9.81f;
+            float available = mass * 9.81f * (speed * speed) / Mathf.Max(1f, stallSpeed * stallSpeed);
+            return loadFactor >= 0f ? Mathf.Min(demand, available) : Mathf.Max(demand, -.6f * available);
+        }
+
+        // Bending moment at a station (N m, + = tips up): the side's lift share outboard of the station minus the inertia of the
+        // outboard masses at their arms from the station.
+        public static float WingStationMoment(float loadFactor, float sideLift, float liftFraction, float liftArm, float[] masses, float[] arms)
+        {
+            float moment = sideLift * liftFraction * liftArm;
+            for (int i = 0; i < masses.Length; i++) moment -= loadFactor * 9.81f * masses[i] * arms[i];
+            return moment;
+        }
+
+        float AttachedMass()
+        {
+            float total = 0f;
+            if (mass == null || massParts == null) return 0f;
+            foreach (var part in massParts)
+                if (part && !(detached != null && detached.GetValue(part) is bool gone && gone)) total += Read(mass, part);
+            return total;
+        }
+
+        bool PartGone(Component part) =>
+            !part || (sectionDetached != null && sectionDetached.GetValue(part) is bool gone && gone);
+
+        void UpdateWingLoads(float dt)
+        {
+            int count = wingStationParts?.Length ?? 0;
+            if (count == 0 || wingStationUltimate == null || wingStationUltimate.Length != count || !aircraft || mass == null) return;
+            if (wingStationRatio == null || wingStationRatio.Length != count)
+            {
+                wingStationRatio = new float[count]; wingStationDamage = new float[count];
+                wingStationOverTime = new float[count]; wingStationFailed = new bool[count];
+                Debug.Log($"[Buccaneer] wing structure: {count} stations bound (ultimate {string.Join(" / ", wingStationUltimate.Select(u => (u / 1e6f).ToString("F2")))} MN m), " +
+                          $"{wingFlexSections?.Length ?? 0} flex sections, {wingLoadParts?.Length ?? 0} load parts.");
+            }
+            if (!airframe) airframe = GetComponent<Rigidbody>();
+            if (!airframe || airframe.isKinematic || dt <= 0f) { wingLoadTime = -1f; return; }
+            // Load factor from the core body's own velocity change (physics steps, 0.12 s lag), not the cockpit's spiky native
+            // acceleration.
+            var velocity = airframe.velocity;
+            if (wingLoadTime < 0f) { wingLoadVelocity = velocity; wingLoadTime = Time.fixedTime; return; }
+            float step = Time.fixedTime - wingLoadTime;
+            if (step <= 0f) return;
+            var accelG = (velocity - wingLoadVelocity) / (9.81f * step);
+            wingLoadVelocity = velocity; wingLoadTime = Time.fixedTime;
+            float n = LoadFactor(accelG, Physics.gravity, transform.up);
+            if (float.IsNaN(n) || float.IsInfinity(n) || Mathf.Abs(n) > 40f) return;
+            wingLoadG = Mathf.Lerp(wingLoadG, n, 1f - Mathf.Exp(-step / Mathf.Max(.01f, wingLoadLag)));
+
+            float total = AttachedMass();
+            if (total < 1000f) return;
+            float sideLift = .5f * WingLift(wingLoadG, total, velocity.magnitude, wingStallSpeed);
+            bool server = isServer != null && isServer.GetValue(aircraft, null) is bool s && s;
+            bool authority = hasAuthority != null && hasAuthority.GetValue(aircraft, null) is bool a && a;
+            bool isRemote = remote != null && remote.GetValue(aircraft) is bool r && r;
+            bool canDamage = (server || authority) && !isRemote && !previewHeld;
+            wingLoadReport -= step;
+            for (int k = 0; k < count; k++)
+            {
+                var stationPart = wingStationParts[k];
+                if (PartGone(stationPart)) { wingStationRatio[k] = 0f; continue; }
+                float moment = sideLift * wingStationLiftFraction[k] * wingStationLiftArm[k];
+                for (int j = 0; j < (wingLoadParts?.Length ?? 0); j++)
+                {
+                    if (wingLoadStation[j] != k || PartGone(wingLoadParts[j]) || !wingLoadCenters[j]) continue;
+                    float arm = Mathf.Abs(transform.InverseTransformPoint(wingLoadCenters[j].position).x) - wingStationX[k];
+                    moment -= wingLoadG * 9.81f * Read(mass, wingLoadParts[j]) * arm;
+                }
+                float ultimate = wingStationUltimate[k] * (moment >= 0f ? 1f : wingNegativeStrength);
+                float ratio = moment / Mathf.Max(1f, ultimate);
+                wingStationRatio[k] = moment >= 0f ? ratio : -ratio;
+                float over = (Mathf.Abs(ratio) - wingLimitRatio) / (1f - wingLimitRatio);
+                if (!canDamage || wingStationFailed[k]) continue;
+                if (over > 0f && wingDamageRate > 0f)
+                {
+                    // 0.11.19 (pilot: stock aircraft have no G damage, so keep it gentle): a flat wingDamageRate HP/s anywhere
+                    // between limit and ultimate load (was cubic, 1-29 HP/s). The ultimate failure is unchanged.
+                    // 0.11.35: the rate is 0 (overstress damage removed, pilot), so this block and its log line are skipped.
+                    wingStationDamage[k] += wingDamageRate * step;
+                    if (wingLoadReport <= 0f)
+                    {
+                        wingLoadReport = 3f;
+                        Debug.Log($"[Buccaneer] wing overstress: {stationPart.name} at {Mathf.Abs(ratio):P0} of ultimate, {wingLoadG:F1} G, {total / 1000f:F1} t, {velocity.magnitude:F0} m/s.");
+                    }
+                }
+                wingStationOverTime[k] = Mathf.Abs(ratio) >= 1f ? wingStationOverTime[k] + step : 0f;
+                if (wingStationOverTime[k] >= wingFailureHold)
+                {
+                    wingStationFailed[k] = true;
+                    Debug.Log($"[Buccaneer] wing failure: {stationPart.name} at {Mathf.Abs(ratio):P0} of ultimate, {wingLoadG:F1} G, {total / 1000f:F1} t, {velocity.magnitude:F0} m/s.");
+                    ApplyStructuralDamage(stationPart, 1000f);
+                    wingStationDamage[k] = 0f;
+                }
+                else if (wingStationDamage[k] >= .5f)
+                {
+                    ApplyStructuralDamage(stationPart, wingStationDamage[k]);
+                    wingStationDamage[k] = 0f;
+                }
+            }
+        }
+
+        // Impact damage ignores armour (UnitPart.TakeDamage / Aircraft.Damage), as the core-impact mirror uses it.
+        void ApplyStructuralDamage(Component part, float amount)
+        {
+            if (takeDamageMethod == null && clientDamageMethod == null) return;
+            try
+            {
+                bool server = isServer != null && isServer.GetValue(aircraft, null) is bool s && s;
+                if (server && takeDamageMethod != null)
+                    takeDamageMethod.Invoke(part, new object[] { 0f, 0f, 1f, 0f, amount, persistentIdNone });
+                else if (clientDamageMethod != null && damageInfoType != null && sectionId != null)
+                    clientDamageMethod.Invoke(aircraft, new object[] { sectionId.GetValue(part), Activator.CreateInstance(damageInfoType, new object[] { 0f, 0f, 0f, amount }) });
+            }
+            catch (Exception e) { Debug.LogWarning("[Buccaneer] wing structural damage failed: " + e.Message); }
+        }
+
+        // Visual flex: each outer section and tip turns about its cut (pivot and chordwise axis in its parent's space) by its
+        // angle at limit load x (root moment / limit moment). A section that has broken away is left to the breakaway code.
+        public void PoseWingFlex(int side, float limitFraction)
+        {
+            if (wingFlexSections == null || wingFlexRestPositions == null) return;
+            if (wingFlexParents == null || wingFlexParents.Length != wingFlexSections.Length)
+                wingFlexParents = wingFlexSections.Select(t => t ? t.parent : null).ToArray();
+            for (int i = 0; i < wingFlexSections.Length; i++)
+            {
+                var t = wingFlexSections[i];
+                if (!t || wingFlexStation[i] != side || t.parent != wingFlexParents[i]) continue;
+                var turn = Quaternion.AngleAxis(wingFlexDegreesAtLimit[i] * limitFraction, wingFlexAxes[i]);
+                t.localRotation = turn * wingFlexRestRotations[i];
+                t.localPosition = wingFlexPivots[i] + turn * (wingFlexRestPositions[i] - wingFlexPivots[i]);
+            }
+        }
+
+        void UpdateWingFlex(float dt)
+        {
+            if (wingFlexSections == null || wingFlexStation == null) return;
+            int stations = wingStationParts?.Length ?? 0;
+            if (wingFlexShown == null || wingFlexShown.Length != stations) wingFlexShown = new float[stations];
+            for (int k = 0; k < stations; k++)
+            {
+                if (!wingFlexStation.Contains(k)) continue;
+                float target = PartGone(wingStationParts[k]) || wingStationRatio == null ? 0f
+                    : Mathf.Clamp(wingStationRatio[k] / wingLimitRatio * (wingStationRatio[k] >= 0f ? 1f : wingNegativeStrength), -1.5f, 1.6f);
+                wingFlexShown[k] = Mathf.Lerp(wingFlexShown[k], target, dt > 0f ? 1f - Mathf.Exp(-dt / wingFlexLag) : 1f);
+                PoseWingFlex(k, wingFlexShown[k]);
+            }
+        }
+
+        // 0.5.6: drooped ailerons act as outboard plain flaps. The game treats each aileron as a separate plate whose
+        // angle of attack includes its full tilt; it peaks at 16 deg, so the old 8 deg aero droop was already past stall at
+        // rotation. Model the camber gain as a small tilt plus extra area (like the native flap's deployedArea); the
+        // visible panel droops further. Estimates until flown.
+        public float aileronDroopVisual = 20f, aileronDroopAero = 4f, aileronDroopAreaGain = .4f;
+        [SerializeField] Component[] aileronParts;
+        [SerializeField] float[] aileronBaseAreas;
+        float highLiftNow;
+        public void ConfigureAileronDroop(Component[] parts, float baseArea)
+        {
+            aileronParts = parts; aileronBaseAreas = parts.Select(_ => baseArea).ToArray();
+        }
+
+        // ---------------------------------------------------------------- 0.9.0 boundary layer control (BLC)
+        // Buccaneer-style blowing. HP-compressor bleed from both Speys feeds one cross-connected manifold (an engine failure
+        // halves the pressure on both sides, no asymmetry). The valves open with the flap/droop schedule, which the native
+        // HighLiftDevice runs from airspeed (fully out below 73 m/s, in above 106 m/s); duct pressure follows engine RPM, so
+        // full blowing needs high RPM on the approach (the airbrake balances the drag). blowing = flap x pressure drives:
+        //   wing leading-edge blowing : fixed-wing lift/airfoil-drag area x (1 + blcWingGain x blowing)
+        //   blown flaps               : native deployed-area factor (deployedArea, 1.35) + blcFlapGain x blowing
+        //   blown drooped ailerons    : area x (1 + aileronDroopAreaGain x flap + blcAileronGain x blowing)
+        //   tailplane leading-edge slot: fixed-tailplane lift normal tilted by -blcTailIncidence x blowing (more download)
+        //   bleed                     : each engine's dry maxThrust x (1 - blcBleedThrustLoss x valve x pressure)
+        // The game's lift is CL x q x wingArea x wingEffectiveness and its airfoil drag CD x q x wingArea x wingEffectiveness,
+        // so area is the lever (effectiveness above 1 would turn the parasite term into thrust). Estimates until flown.
+        public bool blcEnabled = true;
+        public float blcRpmOnset = .60f, blcRpmFull = .88f;      // engine RPM / max RPM (idle is 1000/3000 = .33)
+        public float blcValveOnset = .05f, blcValveFull = .25f;  // flap position at which the valves start / are fully open
+        public float blcResponse = 3f;                           // 1/s, duct pressure response to RPM
+        public float blcWingGain = .30f, blcFlapGain = .45f, blcAileronGain = .25f, blcTailIncidence = 2f, blcBleedThrustLoss = .10f;
+        public float blcElevatorGain = .10f;
+        [NonSerialized] public float blcValve, blcPressure, blcBlowing;
+        [SerializeField] Transform blcTailNormal;
+        [SerializeField] Quaternion blcTailNormalRest;
+        [SerializeField] Component[] blownElevators;
+        [SerializeField] float elevatorBaseArea;
+        Component[] highLiftDevices;
+        FieldInfo hlDeployed, hlRetracted, hlFactor;
+        bool blcLogged;
+        public void ConfigureBlc(Transform tailNormal, Component[] elevators, float area)
+        {
+            blcTailNormal = tailNormal;
+            blcTailNormalRest = tailNormal ? tailNormal.localRotation : Quaternion.identity;
+            blownElevators = elevators;
+            elevatorBaseArea = area;
+        }
+
+        void UpdateElevatorBlc()
+        {
+            float area = elevatorBaseArea * (1f + blcElevatorGain * blcBlowing);
+            foreach (var elevator in blownElevators ?? Array.Empty<Component>())
+                if (elevator) aeroArea?.SetValue(elevator, area);
+        }
+        public static float BlcPressureFromRpm(float rpmFraction, float onset, float full) => Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(onset, full, rpmFraction));
+        public static float BlcValve(float flapAmount, float onset, float full) => Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(onset, full, flapAmount));
+
+        // Target pressure from the engines (mean of each engine's contribution: a dead engine adds nothing).
+        float BlcTargetPressure()
+        {
+            if (jets == null || jets.Length == 0 || engineRpm == null || engineMaxRpm == null) return 0f;
+            float sum = 0f; int n = 0;
+            foreach (var jet in jets)
+            {
+                if (!jet) continue;
+                float rpm = Mathf.Max(0f, Read(engineRpm, jet)), max = Mathf.Max(1f, Read(engineMaxRpm, jet, 1f));
+                sum += BlcPressureFromRpm(rpm / max, blcRpmOnset, blcRpmFull); n++;
+            }
+            return n == 0 ? 0f : sum / jets.Length;
+        }
+
+        void UpdateBlc(float flapAmount, float deltaTime)
+        {
+            blcValve = blcEnabled ? BlcValve(flapAmount, blcValveOnset, blcValveFull) : 0f;
+            float target = blcValve > 0f ? BlcTargetPressure() : 0f;
+            blcPressure = deltaTime > 0f ? Mathf.MoveTowards(blcPressure, target, blcResponse * deltaTime) : target;
+            blcBlowing = Mathf.Clamp01(flapAmount) * blcPressure * (blcValve > 0f ? 1f : 0f);
+            foreach (var wing in blownWings ?? Array.Empty<Component>())
+                if (wing) aeroArea?.SetValue(wing, wingAreaPerSide * (1f + blcWingGain * blcBlowing));
+            foreach (var jet in jets ?? Array.Empty<Component>())
+                if (jet) jetThrust?.SetValue(jet, dryThrust * (1f - blcBleedThrustLoss * blcValve * blcPressure));
+            if (highLiftDevices == null)
+            {
+                var type = highLift ? highLift.GetType() : null;
+                highLiftDevices = type != null ? GetComponentsInChildren(type, true).Cast<Component>().ToArray() : Array.Empty<Component>();
+                if (highLiftDevices.Length > 0)
+                {
+                    hlDeployed = Field(highLiftDevices[0], "partAreaDeployed");
+                    hlRetracted = Field(highLiftDevices[0], "partAreaRetracted");
+                    hlFactor = Field(highLiftDevices[0], "deployedArea");
+                }
+            }
+            foreach (var device in highLiftDevices)
+            {
+                if (!device || hlDeployed == null || hlRetracted == null) continue;
+                float clean = Read(hlRetracted, device);
+                if (clean <= 0f) continue;   // the device's Start has not run yet
+                hlDeployed.SetValue(device, clean * (Read(hlFactor, device, 1.35f) + blcFlapGain * blcBlowing));
+            }
+            if (blcTailNormal) blcTailNormal.localRotation = blcTailNormalRest * Quaternion.AngleAxis(-blcTailIncidence * blcBlowing, Vector3.right);
+            if (Application.isPlaying && (blcBlowing > .5f) != blcLogged)
+            {
+                blcLogged = blcBlowing > .5f;
+                Debug.Log($"[Buccaneer] BLC {(blcLogged ? "on" : "off")}: flap {flapAmount:F2}, valve {blcValve:F2}, pressure {blcPressure:F2}, blowing {blcBlowing:F2}, bleed thrust loss {blcBleedThrustLoss * blcValve * blcPressure:P0}.");
+            }
+        }
+
+        // 0.11.29 runway flap hold (pilot, 2026-11-29). Native HighLiftDevice.FixedUpdate targets
+        // 1 - max(0, speed - speedDeployed) / (speedRetracted - speedDeployed) and moves at most 1 per second, so it starts pulling
+        // the flaps (and with them the BLC valves) at 73 m/s, below the 76-94 m/s at which the nose comes up. While any wheel
+        // carries weight (compression > 15 mm) below speedRetracted, flaps and blowing are held fully out; after liftoff the hold
+        // fades over RunwayFlapRelease seconds. A hold h turns the native target into Lerp(scheduled, 1, h) by widening the window:
+        // speedRetracted' = speedDeployed + (speedRetracted - speedDeployed) / (1 - h).
+        public const float RunwayFlapRelease = 8f;
+        [NonSerialized] public float runwayFlapHold;
+        float[] hlNativeDeployed, hlNativeRetracted;
+        FieldInfo hlSpeedDeployed, hlSpeedRetracted, unitSpeed;
+        bool runwayFlapHeld;
+        public static float HoldRetractedSpeed(float deployed, float retracted, float hold) =>
+            hold >= .999f ? 1e6f : deployed + (retracted - deployed) / (1f - Mathf.Clamp01(hold));
+        void UpdateRunwayFlaps(float flapAmount, float deltaTime)
+        {
+            if (!Application.isPlaying || highLiftDevices == null || highLiftDevices.Length == 0 || !highLiftDevices[0]) return;
+            if (hlNativeDeployed == null)
+            {
+                hlSpeedDeployed = Field(highLiftDevices[0], "speedDeployed");
+                hlSpeedRetracted = Field(highLiftDevices[0], "speedRetracted");
+                if (hlSpeedDeployed == null || hlSpeedRetracted == null) { highLiftDevices = Array.Empty<Component>(); return; }
+                hlNativeDeployed = highLiftDevices.Select(d => Read(hlSpeedDeployed, d)).ToArray();
+                hlNativeRetracted = highLiftDevices.Select(d => Read(hlSpeedRetracted, d)).ToArray();
+                unitSpeed = aircraft ? FieldOf(aircraft.GetType(), "speed") : null;
+            }
+            bool weightOnWheels = false;
+            foreach (var gear in gears ?? Array.Empty<Gear>())
+                weightOnWheels |= gear != null && !gear.lost && gear.station && Read(compression, gear.station) > .015f;
+            float speed = Read(unitSpeed, aircraft);
+            bool hold = weightOnWheels && speed < hlNativeRetracted[0];
+            runwayFlapHold = hold ? 1f : Mathf.MoveTowards(runwayFlapHold, 0f, deltaTime / RunwayFlapRelease);
+            for (int i = 0; i < highLiftDevices.Length; i++)
+                if (highLiftDevices[i]) hlSpeedRetracted.SetValue(highLiftDevices[i], HoldRetractedSpeed(hlNativeDeployed[i], hlNativeRetracted[i], runwayFlapHold));
+            if (hold != runwayFlapHeld)
+            {
+                runwayFlapHeld = hold;
+                Debug.Log($"[Buccaneer] runway flap hold {(hold ? "on" : "released")} at {speed:F0} m/s: flap {flapAmount:F2}, blowing {blcBlowing:F2}" +
+                          (hold ? "." : $", easing to the speed schedule over {RunwayFlapRelease:F0} s."));
+            }
+        }
+
+        // ---------------------------------------------------------------- 0.9.0 (Blender v.22) cockpit lamps
+        // Each lamp is a thin emissive quad over its unlit lens; lit = renderer enabled (as the stock CockpitWarningLights does).
+        //   FLAPS : flap position above lampFlapsOn
+        //   BLC   : blowing above lampBlcOn (the threshold of the "[Buccaneer] BLC on/off" log line)
+        //   HOOK  : the stock tail hook is down (TailHook.deployed or deployedAmount; the game lowers it itself 30-120 m above
+        //           the ground, below 100 m/s and descending). The hook store is spawned after Awake, so it is looked up once a second.
+        //   BRAKE : tail airbrake open above lampBrakeOn
+        //   ENG FIRE L/R (Turbojet on engine_L / engine_R): flashing while that engine is damaged (condition below 1), steady once
+        //           it has failed (operable false). The game never sets Turbojet.engineFire, so it is not read. A lamp stays dark
+        //           until its engine has been seen running, so an uninitialised engine (hangar preview) does not light it.
+        // The gear lever needs no code: "gearLever slide" is a track of the gear clip that Pose samples (down at 0, up at 90 of 120).
+        // Aircraft.SetCockpitRenderers switches every cockpitRenderers entry on in the cockpit view and off outside it, so the lamps
+        // and the missile-warning row are kept out of that list; they follow lampHost (the dash, which is in it) instead: dark
+        // whenever the dash is hidden.
+        [SerializeField] Renderer lampFlaps, lampBlc, lampHook, lampBrake, lampFireL, lampFireR, lampHost;
+        [SerializeField] Renderer[] lampFollowers;
+        [SerializeField] Component jetLeft, jetRight;
+        public float lampFlapsOn = .05f, lampBlcOn = .5f, lampBrakeOn = .05f, lampHookOn = .05f, lampFlashHz = 2f;
+        FieldInfo hookDeployed, hookAmount, jetCondition, jetOperable;
+        Component tailHook;
+        Type hookType;
+        float hookSearchClock;
+        bool fireArmedL, fireArmedR;
+        public void ConfigureLamps(Renderer flaps, Renderer blc, Renderer hook, Renderer brakeLamp, Renderer fireL, Renderer fireR, Component left, Component right,
+                                   Renderer host, Renderer[] followers)
+        {
+            lampFlaps = flaps; lampBlc = blc; lampHook = hook; lampBrake = brakeLamp; lampFireL = fireL; lampFireR = fireR;
+            jetLeft = left; jetRight = right; lampHost = host; lampFollowers = followers;
+        }
+        static void Show(Renderer r, bool on) { if (r && r.enabled != on) r.enabled = on; }
+
+        // 0.11.8 (Blender v.30) accelerometer on the starboard coaming: the needle shows the normal load factor (G along the
+        // aircraft's up axis, +1 in level flight), -3 to +9 G. The game's Aircraft.gForce is the magnitude of the kinematic
+        // acceleration (0 in level flight, unsigned), so the reading is built from Aircraft.accel instead (cockpit rigidbody
+        // velocity change per FixedUpdate, in g, without gravity): n = dot(accel - gravity / 9.81, up). The needle turns about
+        // gMeterAxis (its parent's dial normal) by gMeterDegreesPerG per G from its exported 1 G pose, with a short lag
+        // (gMeterLag seconds) like a damped instrument.
+        [SerializeField] Transform gMeterNeedle;
+        [SerializeField] Quaternion gMeterRest = Quaternion.identity;
+        [SerializeField] Vector3 gMeterAxis = Vector3.forward;
+        public float gMeterDegreesPerG = 23f, gMeterMin = -3f, gMeterMax = 9f, gMeterLag = .12f;
+        FieldInfo aircraftAccel;
+        float gMeterShown = 1f;
+        public float IndicatedG => gMeterShown;
+        public void ConfigureAccelerometer(Transform needle, Vector3 axisInParent, float degreesPerG)
+        {
+            gMeterNeedle = needle; gMeterRest = needle ? needle.localRotation : Quaternion.identity;
+            gMeterAxis = axisInParent.normalized; gMeterDegreesPerG = degreesPerG;
+        }
+        public static float LoadFactor(Vector3 accelG, Vector3 gravity, Vector3 up) => Vector3.Dot(accelG - gravity / 9.81f, up);
+        public void PoseAccelerometer(float g)
+        {
+            if (!gMeterNeedle) return;
+            float shown = Mathf.Clamp(g, gMeterMin, gMeterMax);
+            gMeterNeedle.localRotation = Quaternion.AngleAxis(gMeterDegreesPerG * (shown - 1f), gMeterAxis) * gMeterRest;
+        }
+        void UpdateAccelerometer(float deltaTime)
+        {
+            if (!gMeterNeedle || !aircraft) return;
+            if (debrisBodies.Count != 0 && !gMeterNeedle.IsChildOf(transform)) return;
+            if (aircraftAccel == null) aircraftAccel = Field(aircraft, "accel");
+            float target = 1f;
+            if (aircraftAccel?.GetValue(aircraft) is Vector3 accel) target = LoadFactor(accel, Physics.gravity, transform.up);
+            if (float.IsNaN(target) || float.IsInfinity(target)) target = 1f;
+            gMeterShown = Mathf.Lerp(gMeterShown, target, gMeterLag > 0f ? 1f - Mathf.Exp(-deltaTime / gMeterLag) : 1f);
+            PoseAccelerometer(gMeterShown);
+        }
+
+        // 0.9.1 cockpit flood light (the dash sits under the coaming and fuselage, mostly in shadow): a small shadowless point light
+        // that is on whenever the dash is shown.
+        [SerializeField] Light cockpitFlood;
+        public void ConfigureFlood(Light flood) { cockpitFlood = flood; floodDayIntensity = flood ? flood.intensity : 0f; }
+
+        // 0.11.29 night flood. The game's ExposureController sets URP ColorAdjustments.postExposure every 0.1 s to
+        // LerpUnclamped(maxExposure, minExposure, LevelInfo.GetAmbientLight() / lightSensitivity) (CameraStateManager fields):
+        // minExposure in daylight, maxExposure at night, so a light of fixed intensity shows 2^(EV - minExposure) times brighter
+        // at night. The flood cancels that gain and fades to a dim amber glow (the stock COIN's intlight1 colour):
+        //   darkness  = InverseLerp(minExposure, maxExposure, EV)
+        //   intensity = day x 2^-(EV - minExposure) x Lerp(1, FloodNightLevel, darkness)
+        // If the exposure cannot be read the flood keeps its daytime intensity.
+        // 0.11.34: .12 -> .096 with the brighter daytime flood (SuperBuccaneerReview.FloodIntensity .3 -> .375), so full night is unchanged.
+        //
+        // 0.11.35 (pilot: the cockpit is still dark in daytime). The 0.11.29 model was wrong: the game never reaches minExposure
+        // (-5 EV) in daylight. Its target is 0.5 - 5.5 x ambient / lightSensitivity, and the 0.11.34 flights logged -0.6 to 0 EV
+        // on daytime spawns, so darkness read 0.8-1.0 and the flood ran at 0.1-1.3 % of its daytime intensity all day. Day and
+        // night now come from the sun's elevation (LevelInfo.sun), the exposure is only logged, and the night level is a plain
+        // share of the daytime intensity:
+        //   darkness = InverseLerp(SunDayElevation, SunNightElevation, sun elevation)   (0 above +8 deg, 1 below -4 deg)
+        //   flood    = floodDayIntensity x Lerp(1, FloodNightLevel, darkness)            (dim amber at night)
+        //   fill     = fillDayIntensity x (1 - darkness)                                  (daylight only)
+        // The fill is a second shadowless point light in the middle of the cockpit on the flood's rendering layer, so the side
+        // consoles, throttles and stick (outside the flood's cone) are lit too. If the sun cannot be read, both keep daytime.
+        public const float FloodNightLevel = .06f, FloodUpdateInterval = .1f, SunDayElevation = 8f, SunNightElevation = -4f;
+        public static readonly Color FloodDayColor = new Color(1f, .93f, .82f), FloodNightColor = new Color(.84f, .65f, .40f);
+        [SerializeField] float floodDayIntensity;
+        [SerializeField] Light cockpitFill;
+        [SerializeField] float fillDayIntensity;
+        public void ConfigureFill(Light fill) { cockpitFill = fill; fillDayIntensity = fill ? fill.intensity : 0f; }
+        float floodClock = -1f, levelSearchClock = -1f;
+        bool floodLogged, floodNightLogged;
+        static bool exposureLookupDone, levelLookupDone;
+        static FieldInfo exposureAdjustments, exposureMin, exposureMax, levelSun;
+        static Type levelInfoType;
+        UnityEngine.Object levelInfo;
+        public static float FloodDarkness(float sunElevation) => Mathf.InverseLerp(SunDayElevation, SunNightElevation, sunElevation);
+        public static float FloodGain(float darkness) => Mathf.Lerp(1f, FloodNightLevel, Mathf.Clamp01(darkness));
+        public static float FillGain(float darkness) => 1f - Mathf.Clamp01(darkness);
+        bool ReadSunElevation(out float elevation)
+        {
+            elevation = 0f;
+            if (!aircraft) return false;
+            if (!levelLookupDone)
+            {
+                levelLookupDone = true;
+                try
+                {
+                    levelInfoType = aircraft.GetType().Assembly.GetType("LevelInfo", false);
+                    levelSun = levelInfoType?.GetField("sun", Fields);
+                }
+                catch (Exception) { levelSun = null; }
+            }
+            if (levelSun == null) return false;
+            if (!levelInfo && Time.time >= levelSearchClock)
+            {
+                levelSearchClock = Time.time + 2f;
+                levelInfo = FindObjectOfType(levelInfoType);
+            }
+            var sun = levelInfo ? levelSun.GetValue(levelInfo) as Light : null;
+            if (!sun) return false;
+            elevation = Mathf.Asin(Mathf.Clamp(-sun.transform.forward.y, -1f, 1f)) * Mathf.Rad2Deg;
+            return true;
+        }
+        bool ReadExposure(out float ev, out float dayEv, out float nightEv)
+        {
+            ev = dayEv = nightEv = 0f;
+            if (!aircraft || !ResolveCockpitCamera(aircraft.GetType())) return false;
+            if (!exposureLookupDone)
+            {
+                exposureLookupDone = true;
+                try
+                {
+                    var asm = aircraft.GetType().Assembly;
+                    var statics = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+                    exposureAdjustments = asm.GetType("ExposureController", false)?.GetField("colorAdjustments", statics);
+                    var manager = asm.GetType("CameraStateManager", false);
+                    exposureMin = manager?.GetField("minExposure", Fields);
+                    exposureMax = manager?.GetField("maxExposure", Fields);
+                }
+                catch (Exception) { exposureAdjustments = null; }
+            }
+            var adjustments = exposureAdjustments?.GetValue(null);
+            var cameras = camInstance.GetValue(null);
+            if (adjustments == null || cameras == null || exposureMin == null || exposureMax == null) return false;
+            var parameter = adjustments.GetType().GetField("postExposure", Fields)?.GetValue(adjustments);
+            if (!(parameter?.GetType().GetProperty("value")?.GetValue(parameter) is float value)) return false;
+            ev = value; dayEv = Read(exposureMin, cameras); nightEv = Read(exposureMax, cameras);
+            return true;
+        }
+        void UpdateFlood(bool live)
+        {
+            if (!cockpitFlood) return;
+            if (cockpitFlood.enabled != live) cockpitFlood.enabled = live;
+            bool fillLive = live && cockpitFill;
+            if (cockpitFill && cockpitFill.enabled != fillLive) cockpitFill.enabled = fillLive;
+            if (!live || !Application.isPlaying || Time.time < floodClock) return;
+            floodClock = Time.time + FloodUpdateInterval;
+            float day = floodDayIntensity > 0f ? floodDayIntensity : cockpitFlood.intensity;
+            float fillDay = cockpitFill ? (fillDayIntensity > 0f ? fillDayIntensity : cockpitFill.intensity) : 0f;
+            if (!ReadSunElevation(out float elevation))
+            {
+                cockpitFlood.intensity = day; cockpitFlood.color = FloodDayColor;
+                if (cockpitFill) cockpitFill.intensity = fillDay;
+                if (!floodLogged) { floodLogged = true; Debug.Log("[Buccaneer] cockpit flood: sun not readable, daytime intensity kept."); }
+                return;
+            }
+            float darkness = FloodDarkness(elevation);
+            float gain = FloodGain(darkness), fillGain = FillGain(darkness);
+            cockpitFlood.intensity = day * gain;
+            cockpitFlood.color = Color.Lerp(FloodDayColor, FloodNightColor, darkness);
+            if (cockpitFill) cockpitFill.intensity = fillDay * fillGain;
+            if (!floodLogged || (!floodNightLogged && darkness > .5f))
+            {
+                floodLogged = true; floodNightLogged |= darkness > .5f;
+                string ev = ReadExposure(out float e, out float dayEv, out float nightEv) ? $"{e:F2} EV (game range {dayEv:F2} to {nightEv:F2})" : "not readable";
+                Debug.Log($"[Buccaneer] cockpit flood: sun {elevation:F1} deg, darkness {darkness:F2}, flood {day:F2} x {gain:F3}, fill {fillDay:F2} x {fillGain:F3}; exposure {ev}.");
+            }
+        }
+
+        // 0.9.1 throttle levers: Cockpit.Throttle.Animate turns each pivot throttle x range in Update; this LateUpdate overrides it with a
+        // longer travel and an afterburner gate. Dry power runs 0 -> throttleMil (0.88, full dry thrust: Turbojet.throttleRemap) over
+        // throttleMilDegrees, the lever holds at MIL up to throttleAfterburnerStart (0.90, where JetNozzle afterburners start), then the
+        // afterburner range (0.90 -> 1) adds throttleAfterburnerDegrees. The v.22 grips clear the dash up to about 98 deg.
+        [SerializeField] Transform[] throttlePivots;
+        public float throttleMil = .88f, throttleAfterburnerStart = .9f, throttleMilDegrees = 60f, throttleAfterburnerDegrees = 20f;
+        public void ConfigureThrottleLevers(Transform[] pivots) { throttlePivots = pivots; }
+        public static float ThrottleLeverAngle(float throttle, float mil, float abStart, float milDegrees, float abDegrees)
+        {
+            throttle = Mathf.Clamp01(throttle);
+            if (throttle <= mil) return milDegrees * throttle / Mathf.Max(mil, 1e-4f);
+            if (throttle <= abStart) return milDegrees;
+            return milDegrees + abDegrees * (throttle - abStart) / Mathf.Max(1f - abStart, 1e-4f);
+        }
+        void AnimateThrottleLevers(float throttle)
+        {
+            if (throttlePivots == null) return;
+            float angle = ThrottleLeverAngle(throttle, throttleMil, throttleAfterburnerStart, throttleMilDegrees, throttleAfterburnerDegrees);
+            foreach (var pivot in throttlePivots) if (pivot) pivot.localEulerAngles = new Vector3(angle, 0f, 0f);
+        }
+        bool HookDown()
+        {
+            if (!tailHook && Time.time >= hookSearchClock)
+            {
+                hookSearchClock = Time.time + 1f;
+                if (hookType == null && aircraft) hookType = aircraft.GetType().Assembly.GetType("TailHook", false);
+                tailHook = hookType != null ? GetComponentInChildren(hookType, true) : null;
+                if (tailHook) { hookDeployed = Field(tailHook, "deployed"); hookAmount = Field(tailHook, "deployedAmount"); }
+            }
+            if (!tailHook) return false;
+            return (hookDeployed?.GetValue(tailHook) is bool down && down) || Read(hookAmount, tailHook) > lampHookOn;
+        }
+        bool FireLamp(Component jet, ref bool armed, bool flash)
+        {
+            if (!jet) return false;
+            if (jetOperable == null) { jetOperable = Field(jet, "operable"); jetCondition = Field(jet, "condition"); }
+            bool running = jetOperable?.GetValue(jet) is bool ok && ok;
+            float condition = Read(jetCondition, jet, 1f);
+            if (running && condition >= .999f) armed = true;
+            if (!armed) return false;
+            if (!running) return true;
+            return condition < .999f && flash;
+        }
+        void UpdateLamps(float flapAmount, float airbrake)
+        {
+            bool live = Application.isPlaying && (!lampHost || lampHost.enabled);
+            UpdateFlood(live);
+            if (lampHost && !lampHost.enabled)
+                foreach (var r in lampFollowers ?? Array.Empty<Renderer>()) Show(r, false);
+            Show(lampFlaps, live && flapAmount > lampFlapsOn);
+            Show(lampBlc, live && blcBlowing > lampBlcOn);
+            Show(lampBrake, live && airbrake > lampBrakeOn);
+            Show(lampHook, live && HookDown());
+            bool flash = Mathf.Repeat(Time.time * lampFlashHz, 1f) < .5f;
+            Show(lampFireL, live && FireLamp(jetLeft, ref fireArmedL, flash));
+            Show(lampFireR, live && FireLamp(jetRight, ref fireArmedR, flash));
+        }
+
+        public void Pose(float retraction, float airbrake, float highLiftAmount)
+        {
+            if (model && gearTrack) gearTrack.SampleAnimation(model, gearTrack.length * Mathf.Clamp01(retraction));
+            if (model && brakeTrack) brakeTrack.SampleAnimation(model, brakeTrack.length * Mathf.Clamp01(airbrake));
+            highLiftNow = Mathf.Clamp01(highLiftAmount);
+            for (int i = 0; i < (aileronParts?.Length ?? 0); i++)
+            {
+                if (!aileronParts[i]) continue;
+                var areaField = aileronParts[i].GetType().GetField("wingArea", Fields);
+                areaField?.SetValue(aileronParts[i], aileronBaseAreas[i] * (1f + aileronDroopAreaGain * highLiftNow + blcAileronGain * blcBlowing));
+            }
+            foreach (var link in trim ?? Array.Empty<Trim>())
+            {
+                if (link == null || !link.droop || !link.trimTab) continue;
+                if (debrisBodies.Count == 0 || link.droop.IsChildOf(transform))
+                    link.droop.localRotation = link.droopRest * Quaternion.AngleAxis(aileronDroopAero * highLiftAmount, link.droopAxis);
+                // tabAxis points trailing-edge down. Bias up for rotation with landing flap deployed.
+                if (debrisBodies.Count == 0 || link.trimTab.IsChildOf(transform))
+                    link.trimTab.localRotation = link.tabRest * Quaternion.AngleAxis(-4f * highLiftAmount, link.tabAxis);
+            }
+            for (int i = 0; i < (flapNormals?.Length ?? 0); i++)
+                if (flapNormals[i] && (debrisBodies.Count == 0 || flapNormals[i].IsChildOf(transform)))
+                    flapNormals[i].localRotation = flapNormalRest[i] * Quaternion.AngleAxis(12f * highLiftAmount, Vector3.right);
+        }
+
+        public static float RollScale(float airspeed, float referenceSpeed, float maxScale, float minScale)
+        {
+            if (airspeed < 1f) return maxScale;
+            return Mathf.Clamp(referenceSpeed / airspeed, minScale, maxScale);
+        }
+
+        // Visual panels rotate around the same pivot as the aerodynamic actuator, with independent display travel.
+        [SerializeField, UnityEngine.Serialization.FormerlySerializedAs("rollVisuals")] Transform[] controlVisuals;
+        [SerializeField, UnityEngine.Serialization.FormerlySerializedAs("rollVisualRestPositions")] Vector3[] controlVisualRestPositions;
+        [SerializeField, UnityEngine.Serialization.FormerlySerializedAs("rollVisualRestRotations")] Quaternion[] controlVisualRestRotations;
+        float[] controlVisualAngles;
+        public void ConfigureControlVisuals()
+        {
+            controlVisuals = actuators.Select(a => a.pitch != 0f || a.roll != 0f
+                ? a.hinge.Cast<Transform>().Single(t => t.name.EndsWith(" \u00b7 Hinge", StringComparison.Ordinal))
+                : null).ToArray();
+            controlVisualRestPositions = controlVisuals.Select(v => v ? v.localPosition : Vector3.zero).ToArray();
+            controlVisualRestRotations = controlVisuals.Select(v => v ? v.localRotation : Quaternion.identity).ToArray();
+        }
+
+        public void DriveControls(float pitch, float roll, float yaw, float deltaTime, float airspeed = -1f)
+        {
+            if (!airframe) airframe = GetComponent<Rigidbody>();
+            if (airspeed < 0f) airspeed = airframe ? airframe.velocity.magnitude : 0f;
+            float rollScale = RollScale(airspeed, rollReferenceSpeed, rollMaxScale, rollMinScale);
+            // Stability Assist sends smaller pitch commands at speed. Make them readable on the model within the authored travel.
+            float pitchVisualGain = Mathf.Lerp(1f, 2.5f, Mathf.InverseLerp(140f, 280f, airspeed));
+            float visiblePitch = Mathf.Clamp(pitch * pitchVisualGain, -1f, 1f);
+            var list = actuators ?? Array.Empty<Actuator>();
+            if (controlVisualAngles == null || controlVisualAngles.Length != list.Length) controlVisualAngles = new float[list.Length];
+            for (int i = 0; i < list.Length; i++)
+            {
+                var actuator = list[i];
+                if (actuator == null || !actuator.hinge) continue;
+                if (debrisBodies.Count != 0 && !actuator.hinge.IsChildOf(transform)) continue;
+                float demand = pitch * actuator.pitch + roll * actuator.roll * rollScale + yaw * actuator.yaw;
+                actuator.angle = Mathf.MoveTowards(actuator.angle, demand, 75f * deltaTime);
+                actuator.hinge.localRotation = actuator.rest * Quaternion.AngleAxis(actuator.angle, Vector3.right);
+                var visual = controlVisuals != null && i < controlVisuals.Length ? controlVisuals[i] : null;
+                if (!visual || visual.parent != actuator.hinge) continue;
+                float shown = visiblePitch * actuator.pitch + roll * actuator.roll * rollMaxScale + yaw * actuator.yaw;
+                controlVisualAngles[i] = Mathf.MoveTowards(controlVisualAngles[i], shown, 75f * deltaTime);
+                // Visible droop beyond the aerodynamic droop, about the same hinge axis (the actuator's X is the droop X).
+                float droopSign = 0f;
+                foreach (var link in trim ?? Array.Empty<Trim>())
+                    if (link != null && link.droop == actuator.hinge.parent) droopSign = Mathf.Sign(link.droopAxis.x);
+                float droopExtra = (aileronDroopVisual - aileronDroopAero) * highLiftNow * droopSign;
+                var extra = Quaternion.AngleAxis(controlVisualAngles[i] - actuator.angle + droopExtra, Vector3.right);
+                visual.localPosition = extra * controlVisualRestPositions[i];
+                visual.localRotation = extra * controlVisualRestRotations[i];
+            }
+        }
+
+        // 0.5.4: first-spawn cockpit view. CameraCockpitState.EnterState sets the main camera's near clip to 0.2 m, but the
+        // aircraft selection menu is destroyed right after the spawn and its OnDestroy sets it to 1 m. Stock cockpits draw
+        // their interior with the separate cockpit camera, but this canopy, windshield frame and coaming are on the main
+        // camera, so everything within 1 m of the eye vanished until the view was changed. Restore 0.2 m while the main
+        // camera is in cockpit mode on this aircraft.
+        // 0.11.28: at 0.2 m the canopy still peeked open at the screen edges. With a wide field of view, a point well off the
+        // view axis has a small view depth, and the sliding canopy's top bar is 0.275 m above the eye (Blender v.54), before
+        // the game's head motion (up to 0.15 m with G, 0.15 m seat raise, 0.2 m lean). In this cockpit the main camera
+        // now uses 0.05 m and is set back to the game's 0.2 m on leaving it, unless another camera state has set its own.
+        public const float CockpitNearClip = .05f, StockCockpitNearClip = .2f;
+        static FieldInfo camInstance, camMode, camFollowing, camMain;
+        static bool camLookupDone;
+        bool nearClipLogged;
+        Camera nearClipCamera;
+        public static bool ResolveCockpitCamera(Type anyGameType)
+        {
+            if (camLookupDone) return camInstance != null && camMode != null && camFollowing != null && camMain != null;
+            camLookupDone = true;
+            try
+            {
+                var asm = anyGameType.Assembly;
+                var manager = asm.GetType("CameraStateManager", false);
+                var singleton = asm.GetType("SceneSingleton`1", false);
+                if (manager == null || singleton == null) return false;
+                var statics = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+                camInstance = singleton.MakeGenericType(manager).GetField("i", statics);
+                camMode = manager.GetField("cameraMode", statics);
+                camFollowing = manager.GetField("followingUnit", Fields);
+                camMain = manager.GetField("mainCamera", Fields);
+            }
+            catch (Exception) { camInstance = null; }
+            return camInstance != null && camMode != null && camFollowing != null && camMain != null;
+        }
+
+        void KeepCockpitNearClip()
+        {
+            if (!aircraft || !ResolveCockpitCamera(aircraft.GetType())) return;
+            var manager = camInstance.GetValue(null) as UnityEngine.Object;
+            bool inCockpit = manager && Convert.ToInt32(camMode.GetValue(null)) == 0 &&
+                             camFollowing.GetValue(manager) is UnityEngine.Object following && following == aircraft;
+            var camera = manager ? camMain.GetValue(manager) as Camera : null;
+            if (!inCockpit || !camera)
+            {
+                // Leaving this cockpit: hand back the game's cockpit value if no other camera state has changed it since.
+                if (nearClipCamera && Mathf.Abs(nearClipCamera.nearClipPlane - CockpitNearClip) < 1e-4f)
+                    nearClipCamera.nearClipPlane = StockCockpitNearClip;
+                nearClipCamera = null;
+                return;
+            }
+            if (Mathf.Abs(camera.nearClipPlane - CockpitNearClip) < 1e-4f) return;
+            if (!nearClipLogged) { nearClipLogged = true; Debug.Log($"[Buccaneer] cockpit view: main camera near clip {camera.nearClipPlane:F2} m set to {CockpitNearClip:F2} m."); }
+            camera.nearClipPlane = CockpitNearClip;
+            nearClipCamera = camera;
+        }
+
+        public float airbrakeOpenRate = .75f, airbrakeCloseRate = 1.5f;
+        public static float TailBrakeTarget(float throttle, float brake, bool weightOnWheels)
+        {
+            if (throttle <= .001f) return 1f;
+            return weightOnWheels ? 0f : Mathf.Clamp01(brake);
+        }
+
+        void UpdateTailBrake(float deltaTime)
+        {
+            var inputs = controlInputs?.GetValue(aircraft);
+            if (inputs == null || !brake || open == null) return;
+            bool weightOnWheels = false;
+            foreach (var gear in gears ?? Array.Empty<Gear>())
+                weightOnWheels |= gear != null && gear.station && Read(compression, gear.station) > .015f;
+            float target = TailBrakeTarget(Read(throttle, inputs, 1f), Read(brakeInput, inputs), weightOnWheels);
+            // 0.6.7 (pilot): deploy 50% slower, 1.5 -> 0.75 of full travel per second (0.67 s -> 1.33 s); retraction unchanged.
+            brakeExtension = Mathf.MoveTowards(brakeExtension, target, deltaTime * (target > brakeExtension ? airbrakeOpenRate : airbrakeCloseRate));
+            open.SetValue(brake, brakeExtension);
+        }
+
+        // Use each native engine's RPM, including idle and shutdown spool-down.
+        public void AnimateEngineRotors(float deltaTime)
+        {
+            if (engineRotors == null || jets == null || engineRpm == null || engineMaxRpm == null) return;
+            for (int i = 0; i < Mathf.Min(engineRotors.Length, jets.Length); i++)
+            {
+                if (!engineRotors[i] || !jets[i]) continue;
+                if (debrisBodies.Count != 0 && !engineRotors[i].IsChildOf(transform)) continue;
+                float rpm = Mathf.Max(0f, Read(engineRpm, jets[i]));
+                float maximum = Mathf.Max(1f, Read(engineMaxRpm, jets[i], 1f));
+                float rpmFraction = Mathf.Clamp01(rpm / maximum);
+                float speedDegrees = 1800f * rpmFraction;
+                if (compressorBlur[i] && compressorBlades[i])
+                {
+                    // Hysteresis keeps the visual state stable near the changeover.
+                    bool blurred = rpmFraction >= (compressorBlur[i].enabled ? .34f : .42f);
+                    compressorBlur[i].enabled = blurred;
+                    compressorBlades[i].enabled = !blurred;
+                }
+                engineRotors[i].Rotate(Vector3.right, speedDegrees * Mathf.Max(0f, deltaTime), Space.Self);
+            }
+        }
+        void LateUpdate()
+        {
+            UpdateDamageVisuals();
+            if (Application.isPlaying)
+            {
+                UpdateHiddenInternals();
+                UpdateBreakaways();
+                UpdateSensorFailures();
+                UpdateWingFlex(Time.deltaTime);
+                UpdateWingVapor(Time.deltaTime);
+            }
+            var drivingGear = gears.FirstOrDefault(g => !g.lost && g.station);
+            if (drivingGear != null) gearRetraction = Read(fold, drivingGear.station, gearRetraction);
+            float retraction = gearRetraction;
+            float flapAmount = Mathf.Clamp01(Read(flap, highLift));
+            if (Application.isPlaying) UpdateTailBrake(Time.deltaTime);
+            UpdateBlc(flapAmount, Application.isPlaying ? Time.deltaTime : 0f);
+            UpdateRunwayFlaps(flapAmount, Time.deltaTime);
+            Pose(retraction, Read(open, brake), flapAmount);
+            UpdateLamps(flapAmount, Read(open, brake));
+            if (Application.isPlaying) UpdateAccelerometer(Time.deltaTime);
+            if (Application.isPlaying) { UpdateOverhead(); UpdateLandingCamView(); }
+            UpdateBombBay();
+            if (Application.isPlaying) { UpdateBayScreen(); UpdateAltimeter(); }
+            var inputs = controlInputs?.GetValue(aircraft);
+            if (inputs != null && Application.isPlaying)
+            {
+                DriveControls(Read(pitchInput, inputs), Read(rollInput, inputs), Read(yawInput, inputs), Time.deltaTime);
+                AnimatePedals(Read(yawInput, inputs));
+                AnimateThrottleLevers(Read(throttle, inputs));
+            }
+            float weight = Mathf.Clamp01((.18f - retraction) / .18f);
+            if (noseSteer && (debrisBodies.Count == 0 || noseSteer.IsChildOf(transform)) &&
+                gears.Length > 2 && !gears[2].lost && gears[2].station)
+            {
+                // gearSteer_F is not in the gear clip, so set it absolutely every frame: rest pose, then native steering yaw.
+                noseSteer.localRotation = noseSteerRest;
+                noseSteer.rotation = Quaternion.AngleAxis(Read(steer, gears[2].station) * weight, transform.up) * noseSteer.rotation;
+            }
+            foreach (var g in gears ?? Array.Empty<Gear>())
+            {
+                if (g.lost || !g.station || !g.suspension || !g.visibleWheel || !g.nativeWheel) continue;
+                if (debrisBodies.Count != 0 && (!g.visibleWheel.IsChildOf(transform) || !g.suspension.IsChildOf(transform))) continue;
+                if (!g.suspensionInClip) g.suspension.localPosition = g.suspensionRest;
+                float travel = Mathf.Clamp(Read(compression, g.station), 0, .40f);
+                if (travel > 0 && g.tireRadius > 0 && groundHit?.GetValue(g.station) is RaycastHit hit && hit.collider)
+                {
+                    float normalTravel = Vector3.Dot(transform.up, hit.normal);
+                    if (normalTravel > .5f)
+                    {
+                        float clearance = Vector3.Dot(g.visibleWheel.position - hit.point, hit.normal);
+                        float target = g.tireRadius - Read(groundDepth, g.station);
+                        travel = Mathf.Max(travel, (target - clearance) / normalTravel);
+                    }
+                }
+                // Slide along the strut/spring axis; native compression is a vertical distance.
+                var axis = transform.up;
+                float rise = 1f;
+                if (g.strutAxis.sqrMagnitude > .5f && g.suspension.parent)
+                {
+                    var along = g.suspension.parent.TransformDirection(g.strutAxis).normalized;
+                    float dot = Vector3.Dot(along, transform.up);
+                    if (dot > .3f) { axis = along; rise = dot; }
+                }
+                g.suspension.position += axis * (travel * weight / rise);
+                float heading = Read(steer, g.station) * weight;
+                var axle = g.visibleWheel.parent;
+                if (g == gears[2] && noseSteer)
+                {
+                    // 0.5.0: the whole COIN nose gear yaws about the vertical axis through gearSteer_F (set before this loop).
+                    g.visibleWheel.localRotation = g.wheelRest * g.nativeWheel.localRotation;
+                    bool deployed = Read(fold, g.station, retraction) < .12f;
+                    if (landingLight) landingLight.enabled = deployed;
+                    if (landingLightBeam) landingLightBeam.enabled = deployed;
+                    if (landingLightLens) landingLightLens.enabled = deployed;
+                }
+                else if (g == gears[2] && landingLight && landingLight.transform.parent == axle)
+                {
+                    // Pose restores the authored axle rotation each frame before adding steering.
+                    axle.rotation = Quaternion.AngleAxis(heading, transform.up) * axle.rotation;
+                    g.visibleWheel.localRotation = g.wheelRest * g.nativeWheel.localRotation;
+                    bool deployed = Read(fold, g.station, retraction) < .12f;
+                    landingLight.enabled = deployed;
+                    if (landingLightBeam) landingLightBeam.enabled = deployed;
+                    if (landingLightLens) landingLightLens.enabled = deployed;
+                }
+                else
+                {
+                    var up = axle.InverseTransformDirection(transform.up);
+                    g.visibleWheel.localRotation = Quaternion.AngleAxis(heading, up) * g.wheelRest * g.nativeWheel.localRotation;
+                    if (g == gears[2] && landingLight) {
+                        bool deployed = retraction < .12f;
+                        landingLight.enabled = deployed;
+                        if (landingLightBeam) landingLightBeam.enabled = deployed;
+                        if (landingLightLens) landingLightLens.enabled = deployed;
+                    }
+                }
+            }
+            if (Application.isPlaying) { AnimateEngineRotors(Time.deltaTime); KeepCockpitNearClip(); }
+            AnimateCanopies(Time.deltaTime);
+            UpdateCrew();
+            UpdateFlames();
+            float power = 0;
+            for (int i = 0; i < (jets?.Length ?? 0); i++)
+            {
+                if (!jets[i]) continue;
+                float spool = Mathf.Clamp01(Read(jetSpool, jets[i]));
+                power += spool;
+                float reheat = UpdateSpeyReheat(i, Time.timeSinceLevelLoad);
+                if (exhaustGlow != null && i < exhaustGlow.Length && exhaustGlow[i])
+                {
+                    // Dark tailpipe backing: no glow at idle/0% throttle rising to a low red glow at 100%.
+                    if (glowBlock == null) glowBlock = new MaterialPropertyBlock();
+                    exhaustGlow[i].GetPropertyBlock(glowBlock);
+                    glowBlock.SetColor(EmissionColor, exhaustGlowColor * (exhaustGlowMax * spool * spool) + reheatBackingColor * (reheat * reheat));
+                    exhaustGlow[i].SetPropertyBlock(glowBlock);
+                }
+                if (exhausts != null && i < exhausts.Length && exhausts[i])
+                {
+                    var emission = exhausts[i].emission;
+                    emission.rateOverTime = Mathf.Lerp(0f, 28f, spool);
+                }
+            }
+            // 0.9.0: blowing (wing area, flap area, aileron area, tail slot and bleed thrust) moved to UpdateBlc.
+            UpdateFollowers();
+        }
+
+        // 0.10.0 (Blender v.25 segmentation): the aileron and elevator tip fragments hang on their own Group/Mount/Hinge chains
+        // under the tip sections, with mounts in the same frame as the original surfaces' mounts. Each fragment hinge takes the
+        // composed local pose of the original chain below its mount (aileron droop or elevator trim, the actuator node and the
+        // visible hinge), so both fragments show one command and meet through full travel.
+        [SerializeField] Transform[] followerTargets, followerSources, followerBases;
+        public void ConfigureFollowers(Transform[] targets, Transform[] sources, Transform[] bases)
+        {
+            followerTargets = targets; followerSources = sources; followerBases = bases;
+        }
+        public int FollowerCount => followerTargets?.Length ?? 0;
+        public void UpdateFollowers()
+        {
+            if (followerTargets == null || followerSources == null || followerBases == null) return;
+            int n = Mathf.Min(followerTargets.Length, Mathf.Min(followerSources.Length, followerBases.Length));
+            for (int i = 0; i < n; i++)
+            {
+                var target = followerTargets[i]; var source = followerSources[i]; var stop = followerBases[i];
+                if (!target || !source || !stop) continue;
+                if (debrisBodies.Count != 0 && (!target.IsChildOf(transform) || !source.IsChildOf(transform))) continue;
+                var m = Matrix4x4.identity;
+                var x = source;
+                while (x && x != stop) { m = Matrix4x4.TRS(x.localPosition, x.localRotation, x.localScale) * m; x = x.parent; }
+                if (x != stop) continue;      // not below its base (detached or rebuilt): leave the fragment where it is
+                target.localPosition = m.GetColumn(3);
+                target.localRotation = m.rotation;
+                target.localScale = m.lossyScale;
+            }
+        }
+
+        // ---------------------------------------------------------------- 0.11.20 overhead displays and landing camera
+        // Blender v.48 overhead strip: FLARES (3 digits), LASER DES (lased / available, 2 + '/' + 2), WPN SELECT (10-character
+        // dot-matrix short name over a 3-digit QTY) and POWER (needle, capacitor charge). Each LED cell is its own renderer with
+        // UV 0..1; the cell shown is set through _BaseMap_ST in a property block (base and emission maps share it in URP Lit).
+        // Digit atlas BuccaneerLedDigits: 4 x 4 cells, row 0 at the top: 0-9, blank, '-', '/'. Text atlas BuccaneerLedText:
+        // 8 x 8 cells in LedTextChars order. Plain serialized arrays only (0.11.15 rule).
+        [SerializeField] Renderer[] ledFlares, ledLaserOn, ledLaserAvail, ledWeaponName, ledWeaponQty;
+        [SerializeField] Renderer ledLaserSlash;
+        [SerializeField] Transform powerNeedle;
+        [SerializeField] Vector3 powerNeedleAxis = Vector3.forward;
+        [SerializeField] Quaternion powerNeedleRest = Quaternion.identity;
+        [SerializeField] float powerNeedleSweep = 60f;
+        [SerializeField] RenderTexture landingCamTexture;
+        public const string LedTextChars = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-./()";
+        public const int LedBlank = 10, LedDash = 11, LedSlash = 12, LedTextColumns = 10;
+        static readonly int BaseMapST = Shader.PropertyToID("_BaseMap_ST");
+        MaterialPropertyBlock ledBlock;
+        readonly System.Collections.Generic.Dictionary<Renderer, int> ledShown = new System.Collections.Generic.Dictionary<Renderer, int>();
+        float overheadNext, landingCamNext;
+        bool overheadBound;
+        Component flareEjector, powerSupply, weaponManagerC, targetCamC;
+        MethodInfo flareAmmo, laserGetter, laserMax;
+        FieldInfo powerCharge, powerMaxField, lasedList, currentStation, stationInfo, stationAmmo, infoShortName, tcCam, tcUiCam, tcMode;
+        RenderTexture stockCamTexture;
+        public float PowerShown { get; private set; }
+
+        public void ConfigureOverhead(Renderer[] flares, Renderer[] laserOn, Renderer slash, Renderer[] laserAvail, Renderer[] weaponName,
+                                      Renderer[] weaponQty, Transform needle, Vector3 needleAxis, float needleSweep, RenderTexture landingTexture)
+        {
+            ledFlares = flares; ledLaserOn = laserOn; ledLaserSlash = slash; ledLaserAvail = laserAvail; ledWeaponName = weaponName;
+            ledWeaponQty = weaponQty; powerNeedle = needle; powerNeedleAxis = needleAxis; powerNeedleSweep = needleSweep;
+            powerNeedleRest = needle ? needle.localRotation : Quaternion.identity; landingCamTexture = landingTexture;
+        }
+
+        static FieldInfo FieldOf(Type type, string name)
+        {
+            for (var t = type; t != null; t = t.BaseType)
+            {
+                var f = t.GetField(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                if (f != null) return f;
+            }
+            return null;
+        }
+        static MethodInfo MethodOf(Type type, string name) =>
+            type?.GetMethod(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance, null, Type.EmptyTypes, null);
+
+        void SetLedCell(Renderer r, int cell, bool text)
+        {
+            if (!r) return;
+            if (ledShown.TryGetValue(r, out var shown) && shown == cell) return;
+            ledShown[r] = cell;
+            if (ledBlock == null) ledBlock = new MaterialPropertyBlock();
+            r.GetPropertyBlock(ledBlock);
+            int cols = text ? 8 : 4; float s = 1f / cols;
+            ledBlock.SetVector(BaseMapST, new Vector4(s, s, (cell % cols) * s, 1f - (cell / cols + 1) * s));
+            r.SetPropertyBlock(ledBlock);
+        }
+
+        // Right-aligned, blank leading digits; a value that does not fit shows all nines.
+        public static int[] LedDigits(int value, int cells)
+        {
+            var result = new int[cells];
+            int max = (int)Math.Pow(10, cells) - 1;
+            string s = Math.Max(0, Math.Min(value, max)).ToString();
+            for (int i = 0; i < cells; i++)
+            {
+                int k = i - (cells - s.Length);
+                result[i] = k < 0 ? LedBlank : s[k] - '0';
+            }
+            return result;
+        }
+
+        // Upper case; names over ten characters lose spaces and brackets ("ALND-4 (20kt)" -> "ALND-420KT"), then are cut; centred.
+        public static int[] LedText(string text, int cells)
+        {
+            string t = (text ?? "").ToUpperInvariant().Trim();
+            if (t.Length > cells) t = t.Replace(" ", "").Replace("(", "").Replace(")", "");
+            if (t.Length > cells) t = t.Substring(0, cells);
+            int pad = (cells - t.Length) / 2;
+            var result = new int[cells];
+            for (int i = 0; i < cells; i++)
+            {
+                int k = i - pad;
+                result[i] = k >= 0 && k < t.Length ? Math.Max(0, LedTextChars.IndexOf(t[k])) : 0;
+            }
+            return result;
+        }
+
+        void ShowNumber(Renderer[] cells, int value)
+        {
+            if (cells == null || cells.Length == 0) return;
+            var d = LedDigits(value, cells.Length);
+            for (int i = 0; i < cells.Length; i++) SetLedCell(cells[i], d[i], false);
+        }
+
+        void BindOverhead()
+        {
+            overheadBound = true;
+            if (!aircraft) return;
+            var asm = aircraft.GetType().Assembly;
+            var flareType = asm.GetType("FlareEjector"); var powerType = asm.GetType("PowerSupply");
+            flareEjector = flareType != null ? GetComponentInChildren(flareType, true) : null;
+            powerSupply = powerType != null ? GetComponentInChildren(powerType, true) : null;
+            flareAmmo = MethodOf(flareType, "GetAmmo");
+            powerCharge = FieldOf(powerType, "charge"); powerMaxField = FieldOf(powerType, "maxCharge");
+            weaponManagerC = FieldOf(aircraft.GetType(), "weaponManager")?.GetValue(aircraft) as Component;
+            currentStation = weaponManagerC ? FieldOf(weaponManagerC.GetType(), "currentWeaponStation") : null;
+            laserGetter = MethodOf(aircraft.GetType(), "GetLaserDesignator");
+            Debug.Log($"[Buccaneer] overhead displays: flares {(flareEjector && flareAmmo != null ? "bound" : "MISSING")}, laser {(laserGetter != null ? "bound" : "MISSING")}, " +
+                      $"weapon {(currentStation != null ? "bound" : "MISSING")}, power {(powerSupply && powerCharge != null ? "bound" : "MISSING")}; " +
+                      $"{(ledFlares?.Length ?? 0) + (ledLaserOn?.Length ?? 0) + (ledLaserAvail?.Length ?? 0) + (ledWeaponName?.Length ?? 0) + (ledWeaponQty?.Length ?? 0) + (ledLaserSlash ? 1 : 0)} LED cells, " +
+                      $"needle {(powerNeedle ? "bound" : "MISSING")}, landing camera texture {(landingCamTexture ? landingCamTexture.width + "x" + landingCamTexture.height : "MISSING")}.");
+        }
+
+        void UpdateOverhead()
+        {
+            if (Time.time < overheadNext) return;
+            overheadNext = Time.time + .1f;
+            if (!overheadBound) BindOverhead();
+            try
+            {
+                int flares = flareEjector && flareAmmo != null ? Convert.ToInt32(flareAmmo.Invoke(flareEjector, null)) : 0;
+                ShowNumber(ledFlares, flares);
+
+                int on = 0, avail = 0;
+                var designator = laserGetter?.Invoke(aircraft, null) as Component;
+                if (designator)
+                {
+                    if (lasedList == null || lasedList.DeclaringType == null || !lasedList.DeclaringType.IsInstanceOfType(designator))
+                    { lasedList = FieldOf(designator.GetType(), "lasedTargets"); laserMax = MethodOf(designator.GetType(), "GetMaxTargets"); }
+                    on = lasedList?.GetValue(designator) is System.Collections.ICollection list ? list.Count : 0;
+                    avail = laserMax != null ? Convert.ToInt32(laserMax.Invoke(designator, null)) : 0;
+                }
+                ShowNumber(ledLaserOn, on);
+                SetLedCell(ledLaserSlash, LedSlash, false);
+                ShowNumber(ledLaserAvail, avail);
+
+                object station = currentStation != null && weaponManagerC ? currentStation.GetValue(weaponManagerC) : null;
+                string name = ""; int qty = 0; bool any = station != null;
+                if (any)
+                {
+                    if (stationInfo == null) { stationInfo = FieldOf(station.GetType(), "WeaponInfo"); stationAmmo = FieldOf(station.GetType(), "Ammo"); }
+                    var info = stationInfo?.GetValue(station) as UnityEngine.Object;
+                    if (info && infoShortName == null) infoShortName = FieldOf(info.GetType(), "shortName");
+                    if (info) name = infoShortName?.GetValue(info) as string ?? info.name;
+                    qty = stationAmmo?.GetValue(station) is int a ? a : 0;
+                }
+                var text = LedText(name, ledWeaponName?.Length ?? 0);
+                for (int i = 0; i < text.Length; i++) SetLedCell(ledWeaponName[i], text[i], true);
+                if (any) ShowNumber(ledWeaponQty, qty);
+                else if (ledWeaponQty != null) foreach (var r in ledWeaponQty) SetLedCell(r, LedBlank, false);
+
+                float max = Read(powerMaxField, powerSupply, 0f);
+                PowerShown = max > 0f ? Mathf.Clamp01(Read(powerCharge, powerSupply, 0f) / max) : 0f;
+            }
+            catch (Exception e) { Debug.LogWarning("[Buccaneer] overhead displays: " + e.Message); overheadNext = Time.time + 5f; }
+            if (powerNeedle)
+                powerNeedle.localRotation = powerNeedleRest * Quaternion.AngleAxis((PowerShown - .5f) * 2f * powerNeedleSweep, powerNeedleAxis);
+        }
+
+        // The native TargetCam renders into the stock 360 x 240 target window texture. Our tac screen shows the landing view
+        // (0.11.20) and, since 0.11.33, the targeting view too in a wider 424 x 240 window that fills the black block beside
+        // it, so the camera and its UI camera always render into landingCamTexture (both windows' RawImage texture; only one
+        // window shows at a time). The UI overlay is laid out by the UI camera at the texture's aspect.
+        void UpdateLandingCamView()
+        {
+            if (!landingCamTexture || !aircraft || targetCamFailed) return;
+            if (!targetCamC)
+            {
+                if (Time.time < landingCamNext) return;
+                landingCamNext = Time.time + .5f;
+                targetCamC = FieldOf(aircraft.GetType(), "targetCam")?.GetValue(aircraft) as Component;
+                if (!targetCamC) return;
+                tcCam = FieldOf(targetCamC.GetType(), "cam"); tcUiCam = FieldOf(targetCamC.GetType(), "UICam"); tcMode = FieldOf(targetCamC.GetType(), "currentMode");
+            }
+            var cam = tcCam?.GetValue(targetCamC) as Camera;
+            if (!cam || tcMode == null) return;
+            var ui = tcUiCam?.GetValue(targetCamC) as Camera;
+            if (cam.targetTexture && cam.targetTexture != landingCamTexture) stockCamTexture = cam.targetTexture;
+            var want = landingCamTexture;
+            if (cam.targetTexture != want)
+            {
+                cam.targetTexture = want; cam.ResetAspect();
+                Debug.Log($"[Buccaneer] target/landing camera view: rendering into {want.name} ({want.width}x{want.height}), mode {Convert.ToInt32(tcMode.GetValue(targetCamC))}.");
+            }
+            if (ui && ui.targetTexture != want) { ui.targetTexture = want; ui.ResetAspect(); }
+        }
+
+        // ---------------------------------------------------------------- 0.11.33 sensor failures
+        // Pilot: "when the nose breaks the radar should stop working", "also have radar disable when the nose is critical damage",
+        // "when the cockpit is severely damaged, the target camera should stop working". Stock Radar (a TargetDetector whose part
+        // is Radome section - Hit Hull) switches off only from that part's onApplyDamage with hitPoints <= 0 or detached, so a
+        // joint break (onPartDetached, no damage event) or a radome at its Critical stage left it running (0.34.6 IL). It now
+        // fails at the radome's Critical skin stage (RadarFailHP) or once the radome leaves the airframe, by the stock path:
+        // FactionHQ.DeregisterRadar when shared, then TargetDetector.DisableTargetDetector (onDisabled, Destroy).
+        // The TargetCam fails once the crew capsule hull reaches its Severe stage (TargetCamFailHP) or leaves: both tac-screen
+        // camera windows are switched off through TargetCam.onCamToggle, the camera and its UI camera stop, the window texture is
+        // cleared, then the stock TargetCam_OnDetach runs (BSOD on the hidden donor targetscreen, Destroy). The same clean-up
+        // follows a stock TargetCam loss (its radome detached), which destroys the component but leaves its camera rendering.
+        // The landing view is the same camera and goes with it; the laser designator and the bay camera are separate and stay.
+        public const float RadarFailHP = CriticalSkinHP, TargetCamFailHP = SevereSkinHP;
+        public const string RadarHullName = "Radome section - Hit Hull", CapsuleHullName = "Forward fuselage section - Hit Hull";
+        bool sensorsResolved, radarFailed, targetCamFailed;
+        Component sensorRadar, sensorRadarPart, sensorCapsule, sensorTargetCam;
+        Camera sensorCam, sensorUiCam;
+        FieldInfo sensorHP, sensorDetached, sensorCamField, sensorUiCamField;
+        public bool RadarFailed => radarFailed;
+        public bool TargetCamFailed => targetCamFailed;
+
+        static MethodInfo MethodIn(Type type, string name, int parameters)
+        {
+            for (var t = type; t != null; t = t.BaseType)
+                foreach (var m in t.GetMethods(Fields | BindingFlags.DeclaredOnly))
+                    if (m.Name == name && m.GetParameters().Length == parameters) return m;
+            return null;
+        }
+
+        static void ClearRenderTexture(RenderTexture rt)
+        {
+            if (!rt) return;
+            var prev = RenderTexture.active;
+            RenderTexture.active = rt; GL.Clear(true, true, Color.black); RenderTexture.active = prev;
+        }
+
+        void ResolveSensors()
+        {
+            sensorsResolved = true;
+            if (!aircraft) return;
+            var asm = aircraft.GetType().Assembly;
+            var radarType = asm.GetType("Radar");
+            sensorRadar = radarType != null ? GetComponentsInChildren(radarType, true).FirstOrDefault() : null;
+            sensorRadarPart = sensorRadar ? FieldOf(radarType, "part")?.GetValue(sensorRadar) as Component : null;
+            sensorCapsule = damageParts?.FirstOrDefault(p => p && p.name == CapsuleHullName);
+            var camType = asm.GetType("TargetCam");
+            sensorTargetCam = camType != null ? GetComponentsInChildren(camType, true).FirstOrDefault() : null;
+            sensorCamField = FieldOf(camType, "cam"); sensorUiCamField = FieldOf(camType, "UICam");
+            var probe = sensorRadarPart ? sensorRadarPart : sensorCapsule;
+            if (probe) { sensorHP = Field(probe, "hitPoints"); sensorDetached = Field(probe, "detachedFromUnit"); }
+            Debug.Log($"[Buccaneer] sensor failures bound: radar {(sensorRadar ? "on " + (sensorRadarPart ? sensorRadarPart.name : "NO PART") : "MISSING")} " +
+                      $"(fails at {RadarFailHP} HP or detached), target camera {(sensorTargetCam ? "found" : "MISSING")} " +
+                      $"(fails at {TargetCamFailHP} HP of {(sensorCapsule ? sensorCapsule.name : "MISSING " + CapsuleHullName)}).");
+        }
+
+        bool SectionGone(Component part)
+        {
+            if (!part) return true;
+            if (sensorDetached?.GetValue(part) is bool d && d) return true;
+            int i = damageParts != null ? Array.IndexOf(damageParts, part) : -1;
+            return i >= 0 && sectionLost != null && i < sectionLost.Length && sectionLost[i];
+        }
+
+        void UpdateSensorFailures()
+        {
+            if (!aircraft || previewHeld) return;
+            if (!sensorsResolved) ResolveSensors();
+
+            if (!radarFailed && sensorRadarPart)
+            {
+                if (!sensorRadar) { radarFailed = true; Debug.Log("[Buccaneer] radar off (stock damage path)."); }
+                else
+                {
+                    float hp = Read(sensorHP, sensorRadarPart, 100f);
+                    bool gone = SectionGone(sensorRadarPart);
+                    if (gone || hp <= RadarFailHP) FailRadar(gone ? "radome detached" : $"radome at {hp:F0} HP (Critical stage)");
+                }
+            }
+
+            if (!targetCamFailed && !ReferenceEquals(sensorTargetCam, null))
+            {
+                if (!sensorTargetCam)
+                {
+                    // destroyed by the stock path; clean up what it leaves running
+                    if (sensorCam || sensorUiCam) FailTargetCam("lost with its part (stock detach)", sensorTargetCam, false);
+                    else targetCamFailed = true;
+                    return;
+                }
+                if (sensorCamField?.GetValue(sensorTargetCam) is Camera c && c) sensorCam = c;
+                if (sensorUiCamField?.GetValue(sensorTargetCam) is Camera u && u) sensorUiCam = u;
+                if (!ReferenceEquals(sensorCapsule, null))
+                {
+                    float hp = Read(sensorHP, sensorCapsule, 100f);
+                    bool gone = SectionGone(sensorCapsule);
+                    if (gone || hp <= TargetCamFailHP)
+                        FailTargetCam(gone ? "crew capsule detached" : $"crew capsule at {hp:F0} HP (Severe stage)", sensorTargetCam, true);
+                }
+            }
+        }
+
+        void FailRadar(string why)
+        {
+            radarFailed = true;
+            try
+            {
+                var t = sensorRadar.GetType();
+                var unit = FieldOf(t, "attachedUnit")?.GetValue(sensorRadar);
+                bool shared = FieldOf(t, "shared")?.GetValue(sensorRadar) is bool s && s;
+                var hq = unit?.GetType().GetProperty("NetworkHQ", Fields)?.GetValue(unit, null) as UnityEngine.Object;
+                if (shared && hq) MethodIn(hq.GetType(), "DeregisterRadar", 1)?.Invoke(hq, new object[] { sensorRadar });
+                var disable = MethodIn(t, "DisableTargetDetector", 0);
+                if (disable != null) disable.Invoke(sensorRadar, null);
+                else { ((Behaviour)sensorRadar).enabled = false; Destroy(sensorRadar); }
+                Debug.Log($"[Buccaneer] radar failed: {why}{(disable == null ? " (DisableTargetDetector not found; destroyed)" : "")}.");
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[Buccaneer] radar failure: " + (e.InnerException ?? e).Message);
+                if (sensorRadar) Destroy(sensorRadar);
+            }
+        }
+
+        void FailTargetCam(string why, Component tc, bool alive)
+        {
+            targetCamFailed = true;
+            try
+            {
+                var t = tc.GetType();
+                // hide both tac-screen camera windows (TacScreen listens to onCamToggle; camMode 0 target, 2 landing)
+                if (FieldOf(t, "onCamToggle")?.GetValue(tc) is Delegate toggle)
+                {
+                    var argType = toggle.GetType().GetGenericArguments()[0];
+                    var en = argType.GetField("enabled", Fields); var mode = argType.GetField("camMode", Fields);
+                    foreach (int m in new[] { 0, 2 })
+                    {
+                        object arg = Activator.CreateInstance(argType);
+                        en?.SetValue(arg, false);
+                        mode?.SetValue(arg, mode.FieldType.IsEnum ? Enum.ToObject(mode.FieldType, m) : (object)m);
+                        toggle.DynamicInvoke(arg);
+                    }
+                }
+                if (alive)
+                {
+                    ((Behaviour)tc).enabled = false;
+                    var detach = MethodIn(t, "TargetCam_OnDetach", 1);
+                    if (detach != null) detach.Invoke(tc, new[] { FieldOf(t, "attachedPart")?.GetValue(tc) });
+                    else Destroy(tc);
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[Buccaneer] target camera failure: " + (e.InnerException ?? e).Message);
+                if (alive && tc) Destroy(tc);
+            }
+            if (sensorCam) sensorCam.enabled = false;
+            if (sensorUiCam) sensorUiCam.enabled = false;
+            ClearRenderTexture(landingCamTexture); ClearRenderTexture(stockCamTexture);
+            Debug.Log($"[Buccaneer] target camera failed: {why}; tac-screen camera windows off.");
+        }
+
+        // ---------------------------------------------------------------- 0.11.24 bay camera, bay screen and radar altimeter
+        // Blender v.51 (Cockpit v.12). The bay screen on the dash top row shows the belly camera (camMountBay, a small fairing just
+        // aft of the bay, looking forward along the belly) from the moment the bay starts opening until bayCamHold seconds after
+        // it shuts; the mod's own camera renders into bayCamTexture (the screen's emission map) only then. With the bay shut the
+        // screen shows the bay store's short name and how many are left on the door (BAY STORES / QTY), in the overhead LED
+        // atlases. The LED cells and labels are moved behind the display while the camera shows (renderers stay enabled: they
+        // are in cockpitRenderers, which the game switches with the view). The altimeter needle shows Unit.radarAlt on a
+        // piecewise dial: 0-100 m linear over -135..-45 deg, 100 m-1 km and 1-10 km logarithmic over 90 deg each.
+        [SerializeField] Transform bayCamMount;
+        [SerializeField] Quaternion bayCamLocalRotation = Quaternion.identity;
+        [SerializeField] float bayCamFov = 80f, bayCamHold = 2f;
+        [SerializeField] RenderTexture bayCamTexture;
+        [SerializeField] Renderer[] bayScreenName, bayScreenQty;
+        [SerializeField] Transform[] bayScreenIdle;
+        [SerializeField] Vector3[] bayScreenIdleRest;
+        [SerializeField] Vector3[] bayScreenIdleHidden;
+        [SerializeField] Transform altNeedle;
+        [SerializeField] Vector3 altNeedleAxis = Vector3.forward;
+        [SerializeField] Quaternion altNeedleRest = Quaternion.identity;
+        Camera bayCam;
+        float bayCamUntil = -1f, bayScreenNext;
+        bool bayCamOn, bayCamLogged, bayScreenCleared;
+        FieldInfo altRadarField;
+        public float AltShown { get; private set; }
+        public bool BayCameraOn => bayCamOn;
+
+        public void ConfigureBayCamera(Transform mount, Quaternion localRotation, float fov, RenderTexture texture, Renderer[] name, Renderer[] qty,
+                                       Transform[] idle, Vector3[] idleHidden)
+        {
+            bayCamMount = mount; bayCamLocalRotation = localRotation; bayCamFov = fov; bayCamTexture = texture;
+            bayScreenName = name; bayScreenQty = qty; bayScreenIdle = idle; bayScreenIdleHidden = idleHidden;
+            bayScreenIdleRest = idle != null ? idle.Select(t => t ? t.localPosition : Vector3.zero).ToArray() : null;
+        }
+        public void ConfigureAltimeter(Transform needle, Vector3 axis)
+        {
+            altNeedle = needle; altNeedleAxis = axis; altNeedleRest = needle ? needle.localRotation : Quaternion.identity;
+        }
+        // Dial angle in degrees clockwise from 12 o'clock for a radar altitude in metres.
+        public static float AltimeterDegrees(float metres) =>
+            metres <= 100f ? -135f + .9f * Mathf.Max(metres, 0f) : Mathf.Min(135f, -45f + 90f * Mathf.Log10(metres / 100f));
+        public void PoseAltimeter(float metres)
+        {
+            if (altNeedle) altNeedle.localRotation = altNeedleRest * Quaternion.AngleAxis(AltimeterDegrees(metres) + 135f, altNeedleAxis);
+        }
+
+        Camera EnsureBayCam()
+        {
+            if (bayCam || !bayCamMount) return bayCam;
+            var go = new GameObject("Bay camera (runtime)");
+            Camera stock = null;
+            try
+            {
+                if (!targetCamC && aircraft) targetCamC = FieldOf(aircraft.GetType(), "targetCam")?.GetValue(aircraft) as Component;
+                if (targetCamC) stock = FieldOf(targetCamC.GetType(), "cam")?.GetValue(targetCamC) as Camera;
+            }
+            catch (Exception) { }
+            bayCam = go.AddComponent<Camera>();
+            if (stock) bayCam.CopyFrom(stock);
+            go.transform.SetParent(bayCamMount, false);
+            var s = bayCamMount.lossyScale;
+            go.transform.localPosition = Vector3.zero; go.transform.localRotation = bayCamLocalRotation;
+            go.transform.localScale = new Vector3(1f / Mathf.Max(1e-6f, s.x), 1f / Mathf.Max(1e-6f, s.y), 1f / Mathf.Max(1e-6f, s.z));
+            bayCam.targetTexture = bayCamTexture; bayCam.fieldOfView = bayCamFov; bayCam.nearClipPlane = .05f;
+            bayCam.farClipPlane = Mathf.Max(bayCam.farClipPlane, 8000f); bayCam.ResetAspect(); bayCam.enabled = false;
+            Debug.Log($"[Buccaneer] bay camera created on {bayCamMount.name} (settings from {(stock ? stock.name : "defaults")}), {bayCamTexture.width}x{bayCamTexture.height}, FoV {bayCamFov}.");
+            return bayCam;
+        }
+
+        void ClearBayTexture()
+        {
+            if (!bayCamTexture) return;
+            var prev = RenderTexture.active;
+            RenderTexture.active = bayCamTexture; GL.Clear(true, true, Color.black); RenderTexture.active = prev;
+        }
+
+        void SetBayCamera(bool on)
+        {
+            bayCamOn = on;
+            var cam = on ? EnsureBayCam() : bayCam;
+            if (cam) cam.enabled = on;
+            if (!on) ClearBayTexture();
+            if (bayScreenIdle != null)
+                for (int i = 0; i < bayScreenIdle.Length; i++)
+                    if (bayScreenIdle[i] && bayScreenIdleRest != null && i < bayScreenIdleRest.Length)
+                        bayScreenIdle[i].localPosition = on && bayScreenIdleHidden != null && i < bayScreenIdleHidden.Length ? bayScreenIdleHidden[i] : bayScreenIdleRest[i];
+            if (!bayCamLogged || !on) { bayCamLogged = true; Debug.Log($"[Buccaneer] bay camera {(on ? "on" : "off")} at bay {BayOpenAmount:F2}."); }
+        }
+
+        void UpdateBayScreen()
+        {
+            if (!bayScreenCleared) { bayScreenCleared = true; ClearBayTexture(); }
+            float open = previewHeld ? 0f : BayOpenAmount;
+            if (open > 0f) bayCamUntil = Time.time + bayCamHold;
+            bool want = Time.time < bayCamUntil && bayCamMount && bayCamTexture;
+            if (want != bayCamOn) SetBayCamera(want);
+            if (want || Time.time < bayScreenNext) return;
+            bayScreenNext = Time.time + .25f;
+            try
+            {
+                string name = ""; int left = 0; bool any = false;
+                foreach (var s in bayStores)
+                {
+                    if (!s) continue;
+                    any = true;
+                    firedField = firedField ?? Field(s, "fired");
+                    if (!(firedField != null && firedField.GetValue(s) is bool f && f)) left++;
+                    if (name.Length == 0)
+                    {
+                        weaponInfoField = weaponInfoField ?? Field(s, "info");
+                        var info = weaponInfoField?.GetValue(s) as UnityEngine.Object;
+                        if (info)
+                        {
+                            if (infoShortName == null || !infoShortName.DeclaringType.IsInstanceOfType(info)) infoShortName = FieldOf(info.GetType(), "shortName");
+                            name = infoShortName?.GetValue(info) as string ?? info.name;
+                        }
+                    }
+                }
+                if (!any) name = "EMPTY";
+                var text = LedText(name, bayScreenName?.Length ?? 0);
+                for (int i = 0; i < text.Length; i++) SetLedCell(bayScreenName[i], text[i], true);
+                ShowNumber(bayScreenQty, left);
+            }
+            catch (Exception e) { Debug.LogWarning("[Buccaneer] bay screen: " + e.Message); bayScreenNext = Time.time + 5f; }
+        }
+
+        void UpdateAltimeter()
+        {
+            if (!altNeedle || !aircraft) return;
+            altRadarField = altRadarField ?? FieldOf(aircraft.GetType(), "radarAlt");
+            float h = Read(altRadarField, aircraft, 0f);
+            AltShown = Mathf.Lerp(AltShown, h, 1f - Mathf.Exp(-Time.deltaTime * 8f));
+            PoseAltimeter(AltShown);
+        }
+    }
+
+    // 0.11.23: a child of a scaled hit hull at unit world scale. It lives on the hull itself, so it keeps working after the
+    // section breaks off as debris or the aircraft root is disabled. When the hull's child count changes it moves any new
+    // stock DamageParticles child under itself, keeping the effect's world pose and local scale. When the game later
+    // detaches the effect into the world, its local scale stays the authored one instead of becoming the hull's 100.
+    // Runtime-created only: no serialized fields (0.11.15 rule).
+    public sealed class UnitScaleEffectAnchor : MonoBehaviour
+    {
+        public const string AnchorName = "Damage effects (unit scale)";
+        Transform hull;
+        Type particlesType;
+        int childCount = -1;
+
+        public static UnitScaleEffectAnchor Attach(Transform hull, Type particlesType)
+        {
+            var s = hull.lossyScale;
+            if (Mathf.Abs(s.x) < 1e-6f || Mathf.Abs(s.y) < 1e-6f || Mathf.Abs(s.z) < 1e-6f) return null;
+            if (Mathf.Abs(s.x - 1f) < 0.01f && Mathf.Abs(s.y - 1f) < 0.01f && Mathf.Abs(s.z - 1f) < 0.01f) return null;
+            var existing = hull.Find(AnchorName);
+            if (existing && existing.TryGetComponent<UnitScaleEffectAnchor>(out var old)) return old;
+            var go = new GameObject(AnchorName) { layer = hull.gameObject.layer };
+            var t = go.transform;
+            t.SetParent(hull, false);
+            t.localPosition = Vector3.zero;
+            t.localRotation = Quaternion.identity;
+            t.localScale = new Vector3(1f / s.x, 1f / s.y, 1f / s.z);
+            var anchor = go.AddComponent<UnitScaleEffectAnchor>();
+            anchor.hull = hull;
+            anchor.particlesType = particlesType;
+            anchor.Adopt();
+            return anchor;
+        }
+
+        void LateUpdate()
+        {
+            if (!hull || hull.childCount == childCount) return;
+            Adopt();
+        }
+
+        void Adopt()
+        {
+            int moved = 0;
+            for (int c = hull.childCount - 1; c >= 0; c--)
+            {
+                var child = hull.GetChild(c);
+                if (child == transform || !child.GetComponent(particlesType)) continue;
+                var position = child.position;
+                var rotation = child.rotation;
+                var scale = child.localScale;
+                child.SetParent(transform, false);
+                child.SetPositionAndRotation(position, rotation);
+                child.localScale = scale;
+                moved++;
+            }
+            childCount = hull.childCount;
+            if (moved > 0)
+                Debug.Log($"[Buccaneer] {hull.name}: {moved} damage effect(s) moved to unit scale.");
+        }
+    }
+}
+
+
+
+
