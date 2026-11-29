@@ -8,6 +8,7 @@ First public release.
 - Cockpit break-off: the cockpit view, stick and throttles now leave with the forward fuselage.
 - No tail hook: the hook loadout slot, the hook and its belly housing are gone.
 - No carrier spawn: land hangars only (hangar, revetment, shelter).
+- The ejection seats are now loaded from the game instead of shipped, and unused crew meshes were removed from the package.
 - Default liveries: PALA Digital Navy and BDF Grey/Green Camouflage.
 - Short name SB-3. Internal fuel 6,000 kg.
 - Pave Spike laser designator pod, offered on both outer pylons. Each pod adds one laser target.

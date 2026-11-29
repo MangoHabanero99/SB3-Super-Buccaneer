@@ -55,6 +55,10 @@ The DLL's code is all in [`src`](src). [`BUILDING.md`](BUILDING.md) explains how
 
 AI tools (Claude Code) were used substantially to write the runtime code, the build tooling and the Unity/Blender build steps. This is declared in the NOMNOM listing (`isAiAssisted`).
 
-## Licence
+## Usage rights
 
-MIT; see [LICENSE](LICENSE). Anything derived from Nuclear Option's own assets stays Shockfront Studios' property and is not covered by the licence.
+**Code: free to use.** The source code in this repository ([`src`](src) and [`tools`](tools)) may be read, used, changed and shared, in other mods too. A credit back to this project is appreciated.
+
+**Aircraft art: all rights reserved.** The 3D model, textures, liveries, cockpit art and the Blueprinter package built from them, inside the release DLL, belong to the author. You may download the mod and play with it. Do not re-upload, redistribute, modify or reuse the model or any of its art, in whole or in part, without the author's written permission.
+
+**Game content.** Nuclear Option and its assets belong to Shockfront Studios. Most game content the mod uses (materials, textures, shaders, the pilots and the ejection seats) is loaded from your own copy of the game through Blueprinter, not shipped. Any part derived from the game's assets stays Shockfront's and is not covered above.
