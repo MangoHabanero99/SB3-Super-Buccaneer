@@ -61,7 +61,7 @@ The DLL's code is all in [`src`](src). [`BUILDING.md`](BUILDING.md) explains how
 
 ## AI disclaimer
 
-Exterior Blender model and animations made by me from scratch, interior models (spars, ribs) and cockpit primarily designed with AI and tweaked as needed. No external assets were borrowed for the mod creation. Once I completed my model, I used AI to reduce vertex count on vertex-heavy areas (curves on canopy and fuselage/wings) and assist with designing damage model and damage model states in Blender. Coding of project entirely done with AI. Testing and verification done by me.
+Exterior Blender model and animations made by me from scratch, interior models (spars, ribs) and cockpit primarily designed with AI and tweaked as needed. No external assets were borrowed for the mod creation. Once I completed my model, I used AI to reduce vertex count on vertex-heavy areas (curves on canopy and fuselage/wings) and assist with designing damage model and damage model states in Blender. Coding of project entirely done with AI. Testing and verification done by me. A few small game pieces (pylon adapters, nose-gear parts, dash shape, faction insignia) are reused from Nuclear Option and stay Shockfront's.
 
 The NOMNOM listing declares this (`isAiAssisted`).
 
