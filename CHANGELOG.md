@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.2
+
+- Fixed the game freezing (picture stops, sound keeps playing) while the bomb-bay camera was on, for example when releasing the internal AGM-48 load
+- The bomb-bay camera shows the airframe and stores again
+- Added the AIR-2 Genie (x1) to the inner and middle wing pylons (event content, like the stock Genie)
+
 ## 1.0.1
 
 - Fixed visual bug with smoke after crash

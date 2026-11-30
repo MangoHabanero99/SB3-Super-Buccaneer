@@ -616,6 +616,7 @@ namespace SuperBuccaneerS1A
         {
             CockpitShadows.Release(this);
             ownAirframeHider?.Dispose();
+            bayCamErrors.Unhook();
             if (wingVapor != null)
                 foreach (var section in wingVapor)
                     if (section != null && section.movingMesh)
@@ -4090,6 +4091,22 @@ namespace SuperBuccaneerS1A
         Camera bayCam;
         float bayCamUntil = -1f, bayScreenNext;
         bool bayCamOn, bayCamLogged, bayScreenCleared;
+        // 1.0.1 bay camera fix: URP settings copied from the native target camera, and a fail-safe that shuts the camera off
+        // if "RenderTexture.Create failed" keeps arriving while it is on (SuperBuccaneerBayCamera.cs).
+        readonly RenderTextureErrorWatch bayCamErrors = new RenderTextureErrorWatch();
+        bool bayCamFailed;
+        int bayCamStockMask;
+        float bayCamMaskNext;
+
+        // Adds the layers our airframe and stores use to the bay camera's culling mask (stores change as they are fired).
+        void UpdateBayCamMask()
+        {
+            if (!bayCam || Time.time < bayCamMaskNext) return;
+            bayCamMaskNext = Time.time + 2f;
+            int own = BayCameraSetup.AircraftLayers(transform);
+            int mask = bayCamStockMask | own;
+            if (bayCam.cullingMask != mask) bayCam.cullingMask = mask;
+        }
         FieldInfo altRadarField;
         public float AltShown { get; private set; }
         public bool BayCameraOn => bayCamOn;
@@ -4132,6 +4149,12 @@ namespace SuperBuccaneerS1A
             go.transform.localScale = new Vector3(1f / Mathf.Max(1e-6f, s.x), 1f / Mathf.Max(1e-6f, s.y), 1f / Mathf.Max(1e-6f, s.z));
             bayCam.targetTexture = bayCamTexture; bayCam.fieldOfView = bayCamFov; bayCam.nearClipPlane = .05f;
             bayCam.farClipPlane = Mathf.Max(bayCam.farClipPlane, 8000f); bayCam.ResetAspect(); bayCam.enabled = false;
+            BayCameraSetup.Configure(stock, bayCam);
+            bayCamStockMask = bayCam.cullingMask;
+            // nothing near the camera may be culled away: no occlusion culling, no per-layer cull distances (far plane only)
+            bayCam.useOcclusionCulling = false;
+            bayCam.layerCullDistances = new float[32];
+            bayCam.layerCullSpherical = false;
             Debug.Log($"[Buccaneer] bay camera created on {bayCamMount.name} (settings from {(stock ? stock.name : "defaults")}), {bayCamTexture.width}x{bayCamTexture.height}, FoV {bayCamFov}.");
             return bayCam;
         }
@@ -4147,7 +4170,9 @@ namespace SuperBuccaneerS1A
         {
             bayCamOn = on;
             var cam = on ? EnsureBayCam() : bayCam;
+            if (on) { bayCamErrors.Hook(); bayCamMaskNext = 0f; UpdateBayCamMask(); }
             if (cam) cam.enabled = on;
+            bayCamErrors.On = on && cam;
             if (!on) ClearBayTexture();
             if (bayScreenIdle != null)
                 for (int i = 0; i < bayScreenIdle.Length; i++)
@@ -4161,8 +4186,15 @@ namespace SuperBuccaneerS1A
             if (!bayScreenCleared) { bayScreenCleared = true; ClearBayTexture(); }
             float open = previewHeld ? 0f : BayOpenAmount;
             if (open > 0f) bayCamUntil = Time.time + bayCamHold;
-            bool want = Time.time < bayCamUntil && bayCamMount && bayCamTexture;
+            if (bayCamOn && !bayCamFailed && bayCamErrors.Tripped)
+            {
+                bayCamFailed = true;
+                Debug.LogWarning($"[Buccaneer] bay camera fail-safe: {bayCamErrors.WhileOn} render-texture errors with it on ({bayCamErrors.WhileOff} with it off); " +
+                                 "bay camera off for the rest of this flight, the bay screen shows the stores page.");
+            }
+            bool want = !bayCamFailed && Time.time < bayCamUntil && bayCamMount && bayCamTexture;
             if (want != bayCamOn) SetBayCamera(want);
+            if (want) UpdateBayCamMask();
             if (want || Time.time < bayScreenNext) return;
             bayScreenNext = Time.time + .25f;
             try
