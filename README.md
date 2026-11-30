@@ -24,10 +24,10 @@ Install *SB-3 Super Buccaneer* from the mod list. NOMNOM installs Blueprinter wi
 2. If the game has no `BepInEx` folder yet, install [BepInEx 5](https://github.com/BepInEx/BepInEx/releases) (the Windows x64 build): unzip it into the game folder, the one that holds `NuclearOption.exe`, then start the game once and close it. This creates `BepInEx\plugins`.
 3. Download Blueprinter 2.1.2 or newer from [its releases](https://github.com/nikkorap/NOBlueprinter-Releases/releases) and put the DLL in `BepInEx\plugins`.
 4. Delete any older Super Buccaneer folder or files from `BepInEx\plugins`. Older builds came as three files (a loader DLL, a runtime DLL and a `.nobp`), and BepInEx will not load this version while the old loader is present.
-5. Download `SuperBuccaneer_SB-3_<version>.dll` from [Releases](../../releases) and put it anywhere under `BepInEx\plugins`.
+5. Download `SB-3_Super_Buccaneer_<version>.dll` from [Releases](../../releases) and put it anywhere under `BepInEx\plugins`.
 6. Start the game. The SB-3 Super Buccaneer appears in the aircraft list.
 
-To update, replace the old `SuperBuccaneer_SB-3_<version>.dll` with the new one. To uninstall, delete it.
+To update, replace the old `SB-3_Super_Buccaneer_<version>.dll` with the new one. To uninstall, delete it.
 
 The single DLL holds the aircraft's code and its Blueprinter package. Blueprinter finds the package inside the DLL when the game loads. Check `BepInEx\LogOutput.log` or `Player.log` for:
 

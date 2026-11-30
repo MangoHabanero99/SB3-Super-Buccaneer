@@ -1,6 +1,6 @@
 # Building the release DLL
 
-The release is a single BepInEx plugin, `SuperBuccaneer.Runtime.dll`, published as `SuperBuccaneer_SB-3_<version>.dll`. It contains:
+The release is a single BepInEx plugin, `SuperBuccaneer.Runtime.dll`, published as `SB-3_Super_Buccaneer_<version>.dll`. It contains:
 
 | Part | Source |
 | --- | --- |
