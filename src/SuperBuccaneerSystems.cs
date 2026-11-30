@@ -427,8 +427,15 @@ namespace SuperBuccaneerS1A
         void Start()
         {
             InitBreakaways();
-            if (Application.isPlaying) InitEffectAnchors();
+            if (Application.isPlaying)
+            {
+                InitEffectAnchors();
+                // 0.11.42: the 0.11.41 AI livery override is gone (pilot: "if camo selection is random then DO NOT FORCE CAMO
+                // SELECTION"); it also repainted the hangar preview, so the preview and the dropdown disagreed.
+                ownAirframeHider = new OwnAirframeHider(transform);   // 0.11.41: not in our own targeting camera
+            }
         }
+        OwnAirframeHider ownAirframeHider;
 
         // 0.11.23: stock damage effects (UnitPart.SpawnFragments' fragments, FuelTank fires) are instantiated as direct
         // children of the hit hull. The hulls are FBX nodes at world scale 100, and the effects scale Local (parent scale
@@ -606,6 +613,8 @@ namespace SuperBuccaneerS1A
 
         void OnDestroy()
         {
+            CockpitShadows.Release(this);
+            ownAirframeHider?.Dispose();
             if (wingVapor != null)
                 foreach (var section in wingVapor)
                     if (section != null && section.movingMesh)
@@ -3334,6 +3343,7 @@ namespace SuperBuccaneerS1A
             bool inCockpit = manager && Convert.ToInt32(camMode.GetValue(null)) == 0 &&
                              camFollowing.GetValue(manager) is UnityEngine.Object following && following == aircraft;
             var camera = manager ? camMain.GetValue(manager) as Camera : null;
+            CockpitShadows.Keep(this, inCockpit && camera);   // 0.11.41: fine sun shadows in this cockpit (SuperBuccaneerViewFixes.cs)
             if (!inCockpit || !camera)
             {
                 // Leaving this cockpit: hand back the game's cockpit value if no other camera state has changed it since.
@@ -3732,6 +3742,9 @@ namespace SuperBuccaneerS1A
                 Debug.Log($"[Buccaneer] target/landing camera view: rendering into {want.name} ({want.width}x{want.height}), mode {Convert.ToInt32(tcMode.GetValue(targetCamC))}.");
             }
             if (ui && ui.targetTexture != want) { ui.targetTexture = want; ui.ResetAspect(); }
+            // 0.11.41: in target mode only; 0.11.42: both target modes (0 forward, 1 rear: TargetCam.Update moves the camera to
+            // camMountRear, under our aft fuselage by the airbrake, when the target is over 135 deg off the nose), not landing (2)
+            ownAirframeHider?.Track(cam, Convert.ToInt32(tcMode.GetValue(targetCamC)) != 2);
         }
 
         // ---------------------------------------------------------------- 0.11.33 sensor failures

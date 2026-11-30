@@ -12,32 +12,40 @@ A Blueprinter aircraft mod for **Nuclear Option**: the SB-3 Super Buccaneer, a t
 | BepInEx | 5 |
 | [Blueprinter](https://github.com/nikkorap/NOBlueprinter-Releases) | 2.1.2 or newer |
 
-## Install
+## Installation
 
-**With NOMNOM:** install *Super Buccaneer SB-3*. NOMNOM installs Blueprinter with it.
+### With NOMNOM
 
-**By hand:**
+Install *SB-3 Super Buccaneer* from the mod list. NOMNOM installs Blueprinter with it.
+
+### By hand
 
 1. Close the game.
-2. Delete any older Super Buccaneer folder from `BepInEx\plugins`. Older builds came as three files (a loader DLL, a runtime DLL and a `.nobp`), and BepInEx will not load this version while the old loader is present.
-3. Download `SuperBuccaneer_SB-3_<version>.dll` from [Releases](../../releases) and put it anywhere under `BepInEx\plugins`.
+2. If the game has no `BepInEx` folder yet, install [BepInEx 5](https://github.com/BepInEx/BepInEx/releases) (the Windows x64 build): unzip it into the game folder, the one that holds `NuclearOption.exe`, then start the game once and close it. This creates `BepInEx\plugins`.
+3. Download Blueprinter 2.1.2 or newer from [its releases](https://github.com/nikkorap/NOBlueprinter-Releases/releases) and put the DLL in `BepInEx\plugins`.
+4. Delete any older Super Buccaneer folder or files from `BepInEx\plugins`. Older builds came as three files (a loader DLL, a runtime DLL and a `.nobp`), and BepInEx will not load this version while the old loader is present.
+5. Download `SuperBuccaneer_SB-3_<version>.dll` from [Releases](../../releases) and put it anywhere under `BepInEx\plugins`.
+6. Start the game. The SB-3 Super Buccaneer appears in the aircraft list.
+
+To update, replace the old `SuperBuccaneer_SB-3_<version>.dll` with the new one. To uninstall, delete it.
 
 The single DLL holds the aircraft's code and its Blueprinter package. Blueprinter finds the package inside the DLL when the game loads. Check `BepInEx\LogOutput.log` or `Player.log` for:
 
 ```
-Super Buccaneer S.1A 0.11.35: runtime loaded, package SuperBuccaneerS1A_0.11.35.nobp embedded.
+Super Buccaneer S.1A 0.11.42: runtime loaded, package SuperBuccaneerS1A_0.11.42.nobp embedded.
 ```
 
 ## What's in it
 
-- **Weapons:** a rotating internal bomb bay and six wing pylons with standardised racks. The *Pave Spike* laser designator pod can go on either outer pylon, and each pod adds one laser target (2 without pods, up to 4 with two).
+- **Weapons:** a rotating internal bomb bay and six wing pylons with standardised racks. The *SB-3 Pave Spike* laser designator pod can go on either outer pylon, and each pod adds one laser target (2 without pods, up to 4 with two).
 - **Damage:** the airframe breaks up into 29 sections. Each section's skin shows progressive damage, and wing roots and outer wings can fail from overstress.
 - **Engines:** twin Spey turbofans with reheat plumes, and blown flaps (BLC) for short takeoffs.
-- **Cockpit:** a digital cockpit with a bomb-bay camera, an overhead LED stores and laser display, and engine fire lamps.
+- **Cockpit:** a digital cockpit with a bomb-bay camera, a radar display, an overhead LED stores and laser display, MSL missile-warning panels and engine fire lamps.
 - **Fuel:** 6,000 kg internal.
-- **Liveries:** eight, by faction.
-  - PALA: Digital Navy (default), Black, Desert Stripe, Nightfighter.
-  - BDF: Grey/Green Camouflage (default), Navy Camouflage, Nightfighter, Desert Digital.
+- **Liveries:** eleven, picked at random like the stock aircraft's.
+  - PALA: Digital Navy, Black, Desert Stripe, Nightfighter.
+  - BDF: Grey/Green Camouflage, Navy Camouflage, Nightfighter, Desert Digital.
+  - Both factions: Pink Digital, Tiger Stripe, Alpine Splinter.
 - **AI:** AI pilots fly low-level attack profiles, 30-60 m above the ground or sea.
 - **Land-based only:** spawns from hangars, revetments and shelters. No carrier spawn and no tail hook.
 
@@ -51,9 +59,11 @@ The DLL's code is all in [`src`](src). [`BUILDING.md`](BUILDING.md) explains how
 - Runs on [BepInEx](https://github.com/BepInEx/BepInEx).
 - Nuclear Option is by Shockfront Studios. This mod is not affiliated with or endorsed by Shockfront Studios.
 
-## AI assistance
+## AI disclaimer
 
-AI tools (Claude Code) were used substantially to write the runtime code, the build tooling and the Unity/Blender build steps. This is declared in the NOMNOM listing (`isAiAssisted`).
+Exterior Blender model and animations made by me from scratch, interior models (spars, ribs) and cockpit primarily designed with AI and tweaked as needed. No external assets were borrowed for the mod creation. Once I completed my model, I used AI to reduce vertex count on vertex-heavy areas (curves on canopy and fuselage/wings) and assist with designing damage model and damage model states in Blender. Coding of project entirely done with AI. Testing and verification done by me.
+
+The NOMNOM listing declares this (`isAiAssisted`).
 
 ## Usage rights
 

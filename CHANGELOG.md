@@ -1,15 +1,18 @@
 # Changelog
 
-## 0.11.35
+## 0.11.42
 
 First public release.
 
-- One DLL: the runtime and the Blueprinter package now ship together as one BepInEx plugin (`superbuccaneer.sb3`).
-- Cockpit break-off: the cockpit view, stick and throttles now leave with the forward fuselage.
-- No tail hook: the hook loadout slot, the hook and its belly housing are gone.
-- No carrier spawn: land hangars only (hangar, revetment, shelter).
-- The ejection seats are now loaded from the game instead of shipped, and unused crew meshes were removed from the package.
-- Default liveries: PALA Digital Navy and BDF Grey/Green Camouflage.
-- Short name SB-3. Internal fuel 6,000 kg.
-- Pave Spike laser designator pod, offered on both outer pylons. Each pod adds one laser target.
-- Nose breakup: the cockpit keeps the radar dish and the torn nose structure.
+- One DLL: the runtime and the Blueprinter package ship together as one BepInEx plugin (`superbuccaneer.sb3`).
+- Name: SB-3 Super Buccaneer. Internal fuel 6,000 kg.
+- Eleven liveries. PALA: Digital Navy, Black, Desert Stripe and Nightfighter. BDF: Grey/Green Camouflage, Navy Camouflage, Nightfighter and Desert Digital. Both factions: Pink Digital, Tiger Stripe and Alpine Splinter. Liveries are picked at random, as for stock aircraft.
+- SB-3 Pave Spike laser designator pod, offered on both outer pylons, with its own entry in the weapons menu. Each pod adds one laser target.
+- New landing gear and wheels, and a new cockpit with polished switchgear, a fighter stick and MSL missile-warning panels.
+- The cockpit radar display sweeps a forward cone, as on the stock radar aircraft.
+- The targeting camera no longer shows the aircraft's own airframe.
+- Other aircraft draw a simple exterior cockpit instead of the full interior, as stock jets do.
+- Steadier cockpit shadows in daylight.
+- Cockpit break-off: the cockpit view, stick and throttles leave with the forward fuselage. In a nose breakup, the cockpit keeps the radar dish and the torn nose structure.
+- Land-based only: spawns from hangars, revetments and shelters. No carrier spawn and no tail hook.
+- The ejection seats are loaded from the game instead of shipped.

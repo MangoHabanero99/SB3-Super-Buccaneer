@@ -1,7 +1,7 @@
 {
   "id": "superbuccaneer.sb3",
-  "displayName": "Super Buccaneer SB-3",
-  "description": "Blueprinter aircraft: the SB-3 Super Buccaneer, a transonic low-level strike jet with an internal bomb bay, six wing pylons, a Pave Spike laser pod, progressive damage and breakup, and eight faction liveries.",
+  "displayName": "SB-3 Super Buccaneer",
+  "description": "Blueprinter aircraft: the SB-3 Super Buccaneer, a transonic low-level strike jet with an internal bomb bay, six wing pylons, a Pave Spike laser pod, progressive damage and breakup, and eleven liveries.",
   "tags": ["mod", "aircraft", "blueprinter", "strike"],
   "urls": [
     { "name": "info", "url": "https://github.com/MangoHabanero99/SB3-Super-Buccaneer" }
@@ -14,13 +14,13 @@
   "isAiAssisted": "True",
   "artifacts": [
     {
-      "fileName": "SuperBuccaneer_SB-3_0.11.35.dll",
-      "version": "0.11.35",
+      "fileName": "SuperBuccaneer_SB-3_0.11.42.dll",
+      "version": "0.11.42",
       "category": "release",
       "type": "addon",
       "gameVersion": "0.34.6",
-      "downloadUrl": "https://github.com/MangoHabanero99/SB3-Super-Buccaneer/releases/download/0.11.35/SuperBuccaneer_SB-3_0.11.35.dll",
-      "hash": "sha256:748ac24dbce086b92b23f16f9d6f89b9001922c0afcb732be37403c31e53c89d",
+      "downloadUrl": "https://github.com/MangoHabanero99/SB3-Super-Buccaneer/releases/download/0.11.42/SuperBuccaneer_SB-3_0.11.42.dll",
+      "hash": "sha256:9b711a20a4435a7cd55c8ecafc34ed613c29ab6f5fb10f0617e5b5df299f676e",
       "extends": { "id": "com.nikkorap.blueprinter", "version": "2.1.2" }
     }
   ]
