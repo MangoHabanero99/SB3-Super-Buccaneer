@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.1
+
+- Fixed visual bug with smoke after crash
+- Tuned Flight Assist (aka Fly by Wire) to now limit max negative Gs to -3.5. Turning off will provide high negative G control at the risk of snapping
+- Fixed ambient "thump" sound in cockpit at high speeds
+
 ## 1.0.0
 
 First public release.

@@ -451,7 +451,7 @@ namespace SuperBuccaneerS1A
                 Debug.LogWarning("[Buccaneer] damage effects: DamageParticles type not found; effect scale fix inactive.");
                 return;
             }
-            int anchors = 0;
+            int anchors = 0, mirrored = 0;
             float hullScale = 0f;
             foreach (var part in damageParts)
             {
@@ -459,9 +459,10 @@ namespace SuperBuccaneerS1A
                 var anchor = UnitScaleEffectAnchor.Attach(part.transform, particlesType);
                 if (!anchor) continue;
                 anchors++;
+                if (anchor.wasMirrored) { mirrored++; Debug.Log($"[Buccaneer] damage effects: {part.name} has a mirrored world transform; its effect anchor was un-mirrored."); }
                 hullScale = Mathf.Max(hullScale, part.transform.lossyScale.x);
             }
-            Debug.Log($"[Buccaneer] damage effects: {anchors} unit-scale anchors on scaled hit hulls (hull scale {hullScale:F1}).");
+            Debug.Log($"[Buccaneer] damage effects: {anchors} unit-scale anchors on scaled hit hulls (hull scale {hullScale:F1}), {mirrored} un-mirrored.");
         }
 
         void UpdateBreakaways()
@@ -1730,11 +1731,137 @@ namespace SuperBuccaneerS1A
             {
                 rb.velocity = Vector3.zero; rb.angularVelocity = Vector3.zero; rb.isKinematic = true;
             }
+            if (!previewHeld && rb && rb != root && !(crewDetached?.GetValue(crewCapsule) is bool off && off))
+                StiffenCapsuleWeld(rb);   // 1.0.1
             if (!crewSeparationLogged && crewDetached?.GetValue(crewCapsule) is bool gone && gone)
             {
                 crewSeparationLogged = true;
                 Debug.Log($"[Buccaneer] crew capsule separated from the airframe (on {(rb ? rb.name : "?")}, {(rb ? rb.mass : 0f):F0} kg): the camera follows it and both crew can still eject.");
             }
+        }
+
+        // 1.0.1 stiffer crew-capsule weld (pilot: "lets try to make it stiffer"). The 1.0.1 dev jolt log caught the capsule
+        // body (360 kg, welded by one FixedJoint, carries the camera and the measured pilot G) jerking 2.5-4.3 G against the
+        // core for one step in 4.6-6.4 G turns, about 1 mm of movement, while the core itself stayed smooth. The weld's joints
+        // now solve with the hull treated CapsuleWeldHullWeight times heavier (connectedMassScale), so the correction lands on
+        // the capsule and it follows its hull, and the capsule body gets more solver iterations. Masses, break strength and
+        // separation are unchanged.
+        public const float CapsuleWeldHullWeight = 5f;
+        public const int CapsuleSolverIterations = 30, CapsuleVelocityIterations = 12;
+        Rigidbody capsuleWeldBody;
+        void StiffenCapsuleWeld(Rigidbody rb)
+        {
+            if (!rb || rb == capsuleWeldBody) return;
+            var joints = rb.GetComponents<Joint>();
+            if (joints.Length == 0) return;   // CreateJoints has not run yet; try again next step
+            capsuleWeldBody = rb;
+            rb.solverIterations = Mathf.Max(rb.solverIterations, CapsuleSolverIterations);
+            rb.solverVelocityIterations = Mathf.Max(rb.solverVelocityIterations, CapsuleVelocityIterations);
+            foreach (var j in joints)
+            {
+                j.massScale = 1f;
+                j.connectedMassScale = 1f / CapsuleWeldHullWeight;
+            }
+            Debug.Log($"[Buccaneer] crew capsule weld stiffened: {joints.Length} joint(s) to {string.Join(", ", joints.Select(j => j.connectedBody ? j.connectedBody.name : "world"))} solve with the hull " +
+                      $"{CapsuleWeldHullWeight:F0}x heavier; capsule solver iterations {rb.solverIterations} / {rb.solverVelocityIterations}.");
+        }
+
+        // 1.0.1 negative-G limit (pilot: "limit the negative G limit ... to -3 to prevent wing snapping"). Native FlyByWire has
+        // one limit: the stick commands a pitch rate of input x gLimitPositive x 9.81 / V both ways, so full forward stick asked
+        // for about 1 - 7.5 = -6.5 G upright, past the wing's negative ultimate (wingNegativeStrength 0.45 x the 9.5 G full-load
+        // ultimate, about -4.3 G). Body load factor n = q V / g + up.y, so while the filtered stick is forward this sets
+        // gLimitPositive to (3 + up.y): -3 G at full forward stick, upright (4.0) or inverted (2.0); pulling keeps the prefab
+        // value. It is written for the next physics step (one step behind the stick's sign, at a near-zero input when it
+        // changes). The stock flight-assist toggle (Aircraft.TogglePitchLimiter) turns the fly-by-wire off, and with it this limit.
+        // Revised the same day (pilot: "change the limit to -3.5G for negative, 8G for positive"): both directions are now body
+        // load limits, (8 - up.y) when pulling (8 G in a level turn, upright or inverted) and (3.5 + up.y) when pushing; the
+        // prefab's 7.5 (about 7.5 + up.y G) is no longer used while the fly-by-wire is on.
+        public const float FbwNegativeGLimit = -3.5f, FbwPositiveGLimit = 8f;
+        object fbwInstance; FieldInfo fbwEnabledField, fbwGLimitField, fbwSmoothedField, fbwAssistField;
+        float fbwBaseLimit = -1f, fbwWritten = -1f, fbwRetry; bool fbwResolved;
+        public const float FbwDirectionBand = .3f, FbwStickDeadband = .05f, FbwLimitSlew = 15f;
+        public const bool FbwLimitPulls = false;
+        FieldInfo fbwRawField; bool fbwPushing;
+        void UpdateNegativeGLimit()
+        {
+            if (!Application.isPlaying || !aircraft || previewHeld) return;
+            if (remote != null && remote.GetValue(aircraft) is bool isRemote && isRemote) return;
+            if (fbwInstance == null && Time.time >= fbwRetry)
+            {
+                // 1.0.1 fix: the first test DLL looked for ControlsFilter under this transform and logged "fly-by-wire not
+                // found". Aircraft.FilterInputs reaches it through Aircraft.controlsFilter and passes Aircraft.flightAssist
+                // (the stock toggle), so bind through those, and retry once a second until the filter exists.
+                fbwRetry = Time.time + 1f;
+                string why;
+                try
+                {
+                    var filterField = Field(aircraft, "controlsFilter");
+                    var filter = filterField?.GetValue(aircraft) as Component;
+                    if (!filter)
+                    {
+                        var filterType = aircraft.GetType().Assembly.GetType("ControlsFilter");
+                        filter = filterType != null ? aircraft.transform.root.GetComponentInChildren(filterType, true) : null;
+                    }
+                    var fbwField = filter ? Field(filter, "flyByWire") : null;
+                    var instance = fbwField?.GetValue(filter);
+                    var t = instance?.GetType();
+                    fbwEnabledField = t?.GetField("Enabled", Fields); fbwGLimitField = t?.GetField("gLimitPositive", Fields);
+                    fbwSmoothedField = t?.GetField("inputsSmoothed", Fields); fbwRawField = t?.GetField("rawInputs", Fields);
+                    fbwAssistField = Field(aircraft, "flightAssist");
+                    why = filterField == null ? "no Aircraft.controlsFilter field" : !filter ? "controlsFilter not set yet" : instance == null ? "flyByWire is null"
+                        : t.IsValueType ? "flyByWire is a struct" : fbwEnabledField == null || fbwGLimitField == null || fbwSmoothedField == null ? "FlyByWire fields missing" : null;
+                    if (why == null) fbwInstance = instance;
+                }
+                catch (Exception e) { why = "bind failed: " + e.Message; }
+                if (fbwInstance != null)
+                    Debug.Log($"[Buccaneer] negative-G limit: fly-by-wire push limited to {FbwNegativeGLimit:F1} G, pulls {(FbwLimitPulls ? $"limited to +{FbwPositiveGLimit:F1} G" : "unchanged")} (prefab gLimitPositive {Read(fbwGLimitField, fbwInstance):F1}, " +
+                              $"flight assist {(fbwAssistField != null ? fbwAssistField.GetValue(aircraft) : "?")}); the flight-assist toggle bypasses it; " +
+                              (WingCapacityG(out float p0, out float n0) ? $"wing breaks at {n0:F1} / +{p0:F1} G at {AttachedMass() / 1000f:F1} t." : "wing capacity unknown."));
+                else if (!fbwResolved)
+                    Debug.Log($"[Buccaneer] negative-G limit: fly-by-wire not bound yet ({why}); retrying every second.");
+                fbwResolved = true;
+            }
+            if (fbwInstance == null) return;
+            float current = Read(fbwGLimitField, fbwInstance, 0f);
+            if (fbwBaseLimit < 0f || Mathf.Abs(current - fbwWritten) > 1e-4f) fbwBaseLimit = current;   // prefab value, or a game re-tune
+            bool on = fbwEnabledField.GetValue(fbwInstance) is bool e2 && e2 &&
+                      !(fbwAssistField != null && fbwAssistField.GetValue(aircraft) is bool assist && !assist);
+            float raw = fbwRawField != null && fbwRawField.GetValue(fbwInstance) is Vector3 rv ? rv.x : float.NaN;
+            float upY = Vector3.Dot(transform.up, Vector3.up);
+            // Test flights 4-6 (pilot: "both broke again past 3.5g"): with the limit bound and flight assist on, no stick-based
+            // line ever fired (the first two builds also read the push sign the wrong way round, then inputsSmoothed.x never
+            // passed 0.25). So the direction now comes from the measured load, not the stick: the body load below the 1 G line
+            // (n < up.y - 0.3) means the fly-by-wire is pushing, above it (n > up.y + 0.3) pulling, and in between the last
+            // state is kept. The symmetric gLimitPositive then gets 3.5 + up.y while pushing and 8 - up.y while pulling. The
+            // limit only shrinks the commanded rate on the side the aircraft is already on, so the switch never reverses it.
+            // Test flight 7 (pilot: "the new changes prevent tearing but now the flight model is super janky"). The trace showed
+            // inputsSmoothed.x at 0.00 throughout, so every stick-gated build had missed the push; FlyByWire.rawInputs.x is the
+            // stick, +1 full forward, -1 full back. The load-based switch stepped gLimitPositive between about 7 and 4.5 whenever
+            // the load crossed the band, often with the stick held hard over, which steps the commanded pitch rate and jerks
+            // the elevator. Now the side comes from the raw stick (kept through a 0.05 dead band), where the commanded rate
+            // passes through zero, and the written limit slews at FbwLimitSlew per second instead of stepping. The load-based
+            // reading is the fallback if rawInputs is missing.
+            bool wasPushing = fbwPushing;
+            if (!float.IsNaN(raw))
+            {
+                if (raw > FbwStickDeadband) fbwPushing = true;
+                else if (raw < -FbwStickDeadband) fbwPushing = false;
+            }
+            else if (wingLoadG < upY - FbwDirectionBand) fbwPushing = true;
+            else if (wingLoadG > upY + FbwDirectionBand) fbwPushing = false;
+            // Pilot: "better, but previously it swapped like butter". The slew also delayed the pull limit for about 0.17 s
+            // after every push-to-pull reversal. A stick reversal changes side at the 0.05 dead band, where the commanded rate
+            // is near zero, so the new side's limit is applied at once; the slew stays for the slow up.y drift and the
+            // load-based fallback.
+            bool stickReversal = !float.IsNaN(raw) && fbwPushing != wasPushing;
+            // Pilot: "not a fan of the new fly by wire, its so stiff on the turn ... Is there no other way we can limit the
+            // negative Gs to -3.5?". Pulling now keeps the prefab limit untouched (1.0.0 behaviour, about 7.5 + up.y G);
+            // only a forward stick gets the -3.5 G body-load limit. FbwLimitPulls brings back the +8 G body-load pull limit.
+            float target = !on || !fbwPushing && !FbwLimitPulls ? fbwBaseLimit
+                : fbwPushing ? Mathf.Max(.5f, -FbwNegativeGLimit + upY) : Mathf.Max(.5f, FbwPositiveGLimit - upY);
+            float limit = !on || stickReversal ? target : Mathf.MoveTowards(current, target, FbwLimitSlew * Time.fixedDeltaTime);
+            if (Mathf.Abs(limit - current) > 1e-4f) fbwGLimitField.SetValue(fbwInstance, limit);
+            fbwWritten = limit;
         }
 
         void UpdateEjectionClearance()
@@ -1979,6 +2106,7 @@ namespace SuperBuccaneerS1A
                 IgnoreSelfHullCollisions();
                 IgnoreCrewCollisions();
                 crewBodyConfigured = null;   // a new Complex Physics pass rebuilds the capsule body
+                capsuleWeldBody = null;      // and its joints (1.0.1 weld stiffening is reapplied)
             }
             lastSimplePhysics = isSimple;
 
@@ -2093,6 +2221,7 @@ namespace SuperBuccaneerS1A
             UpdateCrewCapsule();
             UpdateEjectionClearance();
             UpdateWingLoads(Time.fixedDeltaTime);
+            UpdateNegativeGLimit();
             UpdateLowLevelAI(Time.fixedDeltaTime);
             UpdateAIWatch(Time.fixedDeltaTime);
         }
@@ -2782,6 +2911,38 @@ namespace SuperBuccaneerS1A
                     wingStationDamage[k] = 0f;
                 }
             }
+        }
+
+        // 1.0.1: the load factors at which the weakest attached station reaches its ultimate, for the current mass and speed
+        // (the same moment model as UpdateWingLoads, evaluated at +1 G; linear in G while lift is not speed-capped). The
+        // pilot's -3.5 G test snapped both wings at -3.7 / -3.8 G (27 t, full load), inside the -4.3 G first estimated.
+        public bool WingCapacityG(out float positive, out float negative)
+        {
+            positive = float.PositiveInfinity; negative = float.NegativeInfinity;
+            int count = wingStationParts?.Length ?? 0;
+            if (count == 0 || wingStationUltimate == null || wingStationUltimate.Length != count || mass == null) return false;
+            float total = AttachedMass();
+            if (total < 1000f) return false;
+            if (!airframe) airframe = GetComponent<Rigidbody>();
+            float speed = airframe ? Mathf.Max(airframe.velocity.magnitude, 200f) : 200f;
+            float sideLift = .5f * WingLift(1f, total, speed, wingStallSpeed);
+            bool any = false;
+            for (int k = 0; k < count; k++)
+            {
+                if (PartGone(wingStationParts[k])) continue;
+                float moment = sideLift * wingStationLiftFraction[k] * wingStationLiftArm[k];
+                for (int j = 0; j < (wingLoadParts?.Length ?? 0); j++)
+                {
+                    if (wingLoadStation[j] != k || PartGone(wingLoadParts[j]) || !wingLoadCenters[j]) continue;
+                    float arm = Mathf.Abs(transform.InverseTransformPoint(wingLoadCenters[j].position).x) - wingStationX[k];
+                    moment -= 9.81f * Read(mass, wingLoadParts[j]) * arm;
+                }
+                if (moment <= 0f) continue;
+                positive = Mathf.Min(positive, wingStationUltimate[k] / moment);
+                negative = Mathf.Max(negative, -wingStationUltimate[k] * wingNegativeStrength / moment);
+                any = true;
+            }
+            return any;
         }
 
         // Impact damage ignores armour (UnitPart.TakeDamage / Aircraft.Damage), as the core-impact mirror uses it.
@@ -4050,6 +4211,7 @@ namespace SuperBuccaneerS1A
     public sealed class UnitScaleEffectAnchor : MonoBehaviour
     {
         public const string AnchorName = "Damage effects (unit scale)";
+        internal bool wasMirrored;
         Transform hull;
         Type particlesType;
         int childCount = -1;
@@ -4067,7 +4229,13 @@ namespace SuperBuccaneerS1A
             t.localPosition = Vector3.zero;
             t.localRotation = Quaternion.identity;
             t.localScale = new Vector3(1f / s.x, 1f / s.y, 1f / s.z);
+            // 1.0.1 (pilot: "the smoke gets momentarily inverted in color"): lit smoke under a mirrored transform takes its
+            // light from the wrong side. lossyScale cannot show a mirror hidden in a rotated, scaled FBX chain, so check the
+            // anchor's world matrix and flip one axis if its determinant is negative.
+            bool mirrored = t.localToWorldMatrix.determinant < 0f;
+            if (mirrored) t.localScale = Vector3.Scale(t.localScale, new Vector3(-1f, 1f, 1f));
             var anchor = go.AddComponent<UnitScaleEffectAnchor>();
+            anchor.wasMirrored = mirrored;
             anchor.hull = hull;
             anchor.particlesType = particlesType;
             anchor.Adopt();
@@ -4101,7 +4269,3 @@ namespace SuperBuccaneerS1A
         }
     }
 }
-
-
-
-
