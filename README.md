@@ -4,6 +4,10 @@ A Blueprinter aircraft mod for **Nuclear Option**: the SB-3 Super Buccaneer, a t
 
 > The SB-3 Super Buccaneer is a transonic, low-level strike aircraft developed by MH Industries to address the need for a fast dedicated air to ground attacker that could operate from frontline airbases. Upgraded twin afterburning Speys provide extra thrust, while a digital cockpit and flexible weapons loadout make it equally efficient at striking inland targets or hunting ships along the coast. MH Industries prioritized payload delivery over VTOL capabilities that are demanded from modern day naval jets, leaving the jet stuck on dry land now that it can’t launch from modern carriers.
 
+## AI disclaimer
+
+Exterior Blender model and animations made by me from scratch, interior models (spars, ribs) and cockpit primarily designed with AI and tweaked as needed. No external assets were borrowed for the mod creation. Once I completed my model, I used AI to reduce vertex count on vertex-heavy areas (curves on canopy and fuselage/wings) and assist with designing damage model and damage model states in Blender. Coding of project entirely done with AI. Testing and verification done by me. A few small game pieces (pylon adapters, nose-gear parts, dash shape, faction insignia) are reused from Nuclear Option and stay Shockfront's.
+
 ## Requirements
 
 | | Version |
@@ -59,9 +63,6 @@ The DLL's code is all in [`src`](src). [`BUILDING.md`](BUILDING.md) explains how
 - Runs on [BepInEx](https://github.com/BepInEx/BepInEx).
 - Nuclear Option is by Shockfront Studios. This mod is not affiliated with or endorsed by Shockfront Studios.
 
-## AI disclaimer
-
-Exterior Blender model and animations made by me from scratch, interior models (spars, ribs) and cockpit primarily designed with AI and tweaked as needed. No external assets were borrowed for the mod creation. Once I completed my model, I used AI to reduce vertex count on vertex-heavy areas (curves on canopy and fuselage/wings) and assist with designing damage model and damage model states in Blender. Coding of project entirely done with AI. Testing and verification done by me. A few small game pieces (pylon adapters, nose-gear parts, dash shape, faction insignia) are reused from Nuclear Option and stay Shockfront's.
 
 The NOMNOM listing declares this (`isAiAssisted`).
 
