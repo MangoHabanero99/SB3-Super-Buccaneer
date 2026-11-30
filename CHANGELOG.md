@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.11.42
+## 1.0.0
 
 First public release.
 
