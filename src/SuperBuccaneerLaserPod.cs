@@ -68,7 +68,7 @@ namespace SuperBuccaneerS1A
             int before = (int)maxTargets.GetValue(designator), after = Mathf.Max(1, before + delta);
             maxTargets.SetValue(designator, after);
             added += after - before;
-            Debug.Log($"[Buccaneer] laser pod on {(transform.parent ? transform.parent.name : "?")}: laser targets {before} -> {after}.");
+            if (delta > 0) Debug.Log($"[Buccaneer] laser pod on {(transform.parent ? transform.parent.name : "?")}: laser targets {before} -> {after}.");
         }
 
         void Update()

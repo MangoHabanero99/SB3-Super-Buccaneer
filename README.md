@@ -36,7 +36,7 @@ To update, replace the old `SB-3_Super_Buccaneer_<version>.dll` with the new one
 The single DLL holds the aircraft's code and its Blueprinter package. Blueprinter finds the package inside the DLL when the game loads. Check `BepInEx\LogOutput.log` or `Player.log` for:
 
 ```
-Super Buccaneer S.1A 1.1.0: runtime loaded, package SuperBuccaneerS1A_1.1.0.nobp embedded.
+Super Buccaneer S.1A 1.2.0: runtime loaded, package SuperBuccaneerS1A_1.2.0.nobp embedded.
 ```
 
 ## What's in it
@@ -50,7 +50,7 @@ Super Buccaneer S.1A 1.1.0: runtime loaded, package SuperBuccaneerS1A_1.1.0.nobp
   - PALA: Digital Navy, Black, Desert Stripe, Nightfighter.
   - BDF: Grey/Green Camouflage, Navy Camouflage, Nightfighter, Desert Digital.
   - Both factions: Pink Digital, Tiger Stripe, Alpine Splinter.
-- **AI:** AI pilots fly low-level attack profiles, 30-60 m above the ground or sea.
+- **AI:** AI pilots fly the game's own AI, like stock aircraft.
 - **Land-based only:** spawns from hangars, revetments and shelters. No carrier spawn and no tail hook.
 
 ## Building from source

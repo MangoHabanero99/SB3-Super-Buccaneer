@@ -1,5 +1,46 @@
 # Changelog
 
+## 1.2.0
+
+New and rebuilt models
+- New nose gear modelled on the real Buccaneer's leg (trailing fork, casing, taxi lamp), same tyre size and travel
+- Main gear legs redesigned in the same style (straight casing, trailing arm, torque bar); new gear paint
+- Wheels repaired: the see-through hole in every hub and the notches in the main tyres' tread are gone (present since 1.0.0)
+- New cockpit built from scratch: new hood, consoles, floor, walls and bulkhead, with printed ENGINES and OXY/CABIN panels and a throttle scale
+- The throttles are now sliders, and the MIL mark on the scale sits where reheat lights
+- A frame around the main tac screen, matching the other screens
+- Open jet pipes: the old black wall is replaced by a lit pipe liner, exhaust cone and turbine face, as on stock jets
+- The compressor blur now sits on the front fan blades
+- Canopy frames are no longer see-through from inside or outside
+- Damage skins no longer show stray strips of other livery paint (for example the line across the damaged belly)
+- New low-detail distant model built like stock aircraft use: about 1,900 vertices instead of 68,000. Parts that break off switch detail on their own
+- The pylon adapters now load the game's own racks and paint instead of shipped copies
+
+Paint and effects
+- Service wear on all 11 liveries: fading, dirt, seam grime, exhaust soot, walkway scuffs, erosion and paint chips. The grime is smooth (no pixel blocks) and stays the same as the aircraft takes damage
+- Original cockpit wear textures (no game textures used)
+- Afterburner glow toned down to stock levels and dimmer at night. Above 25 % reheat only the flame gets longer, not brighter. In the jet pipe, reheat brightens the normal engine glow
+- Wing vapor is triggered by angle of attack like stock, tuned to appear at the same share of the G limit as on stock fighters; 4 emitters per wing
+
+Fixes
+- The kill feed no longer reports the SB-3 as crashed twice
+- The nose no longer shoots upward when the nose gear breaks off on the ground
+- Losing all three gears no longer locks out bombs and missiles: gear up now completes
+- The targeting camera window switches off when the nose breaks off or the aircraft is destroyed
+- Radar and targeting camera failures and the paint wear now work on aircraft spawned in the air
+- Nozzle and intake damage no longer gets its thrust back when the flaps move
+- The airbrake opens only at zero throttle, like stock aircraft; the brake key is the wheel brake only
+
+AI
+- AI SB-3s now fly the game's own AI. The mod's experimental low-level flight code has been removed
+
+Performance
+- The new distant model (above) cuts distant drawing cost sharply
+- Cockpit instruments, levers and the overhead displays update only in your own cockpit view
+- Wing vapor, wing flex and engine glow do no work while the aircraft is off screen or tiny
+- Damage is evaluated when hits land and four times a second, not every frame
+- Faster setup at spawn and during breakups, and less memory garbage per frame
+
 ## 1.1.0
 
 Damage and crashes
