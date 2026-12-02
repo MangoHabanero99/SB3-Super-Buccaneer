@@ -6,7 +6,7 @@ A Blueprinter aircraft mod for **Nuclear Option**: the SB-3 Super Buccaneer, a t
 
 ## AI disclaimer
 
-Exterior Blender model and animations made by me from scratch, interior models (spars, ribs) and cockpit primarily designed with AI and tweaked as needed. No external assets were borrowed for the mod creation. Once I completed my model, I used AI to reduce vertex count on vertex-heavy areas (curves on canopy and fuselage/wings) and assist with designing damage model and damage model states in Blender. Coding of project entirely done with AI. Testing and verification done by me. A few small game pieces (pylon adapters, nose-gear parts, dash shape, faction insignia) are reused from Nuclear Option and stay Shockfront's.
+Exterior Blender model and animations made by me from scratch, interior models (spars, ribs) and cockpit primarily designed with AI and tweaked as needed. No external assets were borrowed for the mod creation. Once I completed my model, I used AI to reduce vertex count on vertex-heavy areas (curves on canopy and fuselage/wings) and assist with designing damage model and damage model states in Blender. Coding of project entirely done with AI. Testing and verification done by me.
 
 ## Requirements
 
@@ -72,4 +72,4 @@ The NOMNOM listing declares this (`isAiAssisted`).
 
 **Aircraft art: all rights reserved.** The 3D model, textures, liveries, cockpit art and the Blueprinter package built from them, inside the release DLL, belong to the author. You may download the mod and play with it. Do not re-upload, redistribute, modify or reuse the model or any of its art, in whole or in part, without the author's written permission.
 
-**Game content.** Nuclear Option and its assets belong to Shockfront Studios. Most game content the mod uses (materials, textures, shaders, the pilots and the ejection seats) is loaded from your own copy of the game through Blueprinter, not shipped. Any part derived from the game's assets stays Shockfront's and is not covered above.
+**Game content.** Nuclear Option and its assets belong to Shockfront Studios. All game content the mod uses (materials, textures, shaders, the pilots and the ejection seats) is loaded from your own copy of the game through Blueprinter, not shipped.
