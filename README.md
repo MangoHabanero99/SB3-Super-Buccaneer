@@ -36,20 +36,21 @@ To update, replace the old `SB-3_Super_Buccaneer_<version>.dll` with the new one
 The single DLL holds the aircraft's code and its Blueprinter package. Blueprinter finds the package inside the DLL when the game loads. Check `BepInEx\LogOutput.log` or `Player.log` for:
 
 ```
-Super Buccaneer S.1A 1.3.0: runtime loaded, package SuperBuccaneerS1A_1.3.0.nobp embedded.
+Super Buccaneer S.1A 1.3.1: runtime loaded, package SuperBuccaneerS1A_1.3.1.nobp embedded.
 ```
 
 ## What's in it
 
-- **Weapons:** a rotating internal bomb bay and six wing pylons with standardised racks. The *SB-3 Pave Spike* laser designator pod can go on either outer pylon; each pod adds one laser target (2 without pods, up to 4 with two) and raises ground spotting range to 15 km.
+- **Weapons:** a rotating internal bomb bay and six wing pylons with standardised racks. The bay can also carry a 57mm cannon (150 rounds). The *AGR-50 Heart Piercer*, a six-round silo of fast laser-guided rockets, goes on the inner and middle pylons. The *SB-3 Pave Spike* laser designator pod can go on either outer pylon; each pod adds one laser target (2 without pods, up to 4 with two) and raises ground spotting range to 15 km.
 - **Damage:** the airframe breaks up into 29 sections. Each section's skin shows stock-style damage (holes, tears and soot) that grows with its damage stage, the refuel probe can snap off, and wing roots and outer wings can fail from overstress.
 - **Engines:** twin Spey turbofans with reheat plumes, and blown flaps (BLC) for short takeoffs.
-- **Cockpit:** a digital cockpit with a bomb-bay camera, a radar display, an overhead LED stores and laser display, MSL missile-warning panels and engine fire lamps.
+- **Cockpit:** a digital cockpit with a bomb-bay camera, a radar display (RADAR DMG once the radar is hit), an overhead LED stores and laser display, MSL missile-warning panels and engine fire lamps.
 - **Fuel:** 6,000 kg internal.
-- **Liveries:** eleven, picked at random like the stock aircraft's.
-  - PALA: Digital Navy, Black, Desert Stripe, Nightfighter.
-  - BDF: Grey/Green Camouflage, Navy Camouflage, Nightfighter, Desert Digital.
-  - Both factions: Pink Digital, Tiger Stripe, Alpine Splinter.
+- **Lights and markings:** green formation light strips like the stock jets' (lit with the gear down or by the nav-light key), static dischargers, and service stencils on every livery.
+- **Liveries:** twelve, picked at random like the stock aircraft's.
+  - PALA: Digital Navy, Black, Desert Stripe, Night Fighter.
+  - BDF: Grey/Green Camouflage, Navy Camouflage, Night Fighter, Desert Digital.
+  - Both factions: Pink Digital, Tiger Stripe, Alpine Splinter, Woodland Stalker.
 - **AI:** AI pilots fly the game's own AI, like stock aircraft.
 - **Land-based only:** spawns from hangars, revetments and shelters. No carrier spawn and no tail hook.
 
@@ -63,6 +64,7 @@ The DLL's code is all in [`src`](src). [`BUILDING.md`](BUILDING.md) explains how
 - Runs on [BepInEx](https://github.com/BepInEx/BepInEx).
 - Nuclear Option is by Shockfront Studios. This mod is not affiliated with or endorsed by Shockfront Studios.
 - **Takeoff music:** "Prelude in C Major," composed by Johann Sebastian Bach. Metal arrangement and recording by **David KBD**, from [*Concerto Vol. 2: Classical Music Turned to METAL Assets Pack*](https://davidkbd.itch.io/concerto-vol2-classical-music-turned-to-metal-assets-pack). Licensed under [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/). Changes: a fade-out added from 1:52.000 to the end (1:57.429); arrangement and tempo unchanged; re-encoded as Ogg Vorbis. The same credit is embedded in the release DLL as `CREDITS.txt`.
+- **AGR-50 launch sounds:** original, synthesised for this mod (no third-party or game audio).
 
 ## Usage rights
 

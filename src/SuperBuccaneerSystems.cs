@@ -1355,6 +1355,18 @@ namespace SuperBuccaneerS1A
         public float bayOpenSeconds = 2f, bayReleaseMargin = .1f;
         Component[] bayStores = Array.Empty<Component>();
         float bayStoreScan;
+        // 1.3.1 (pilot): the 57mm cannon in the bay (SuperBuccaneer_gun_57mm_pod). BayGunFitted is 1 while a Gun rides the bay
+        // door and 0 otherwise. It is derived again from what is on the door at every bay rescan (twice a second, and at once
+        // when the aircraft's hierarchy changes, as it does when a loadout spawns or removes a mount); no event sets it, so
+        // equipping and removing the gun in any order, any number of times, always ends in the state the door really holds.
+        // Everything the gun changes reads only this value: the door is held fully open (snapped open, never turned with the
+        // pod inside the fuselage, no winch run), the bay camera stays off, the bay screen shows the gun and its rounds, and
+        // the gun's colliders are kept from touching the airframe. At 0 the bay behaves exactly as before.
+        public int BayGunFitted { get; private set; }
+        public bool BayCameraAllowed => BayGunFitted == 0;
+        Component bayGun;
+        int bayScanHierarchy = -1, bayGunColliderSignature;
+        FieldInfo bayOpenAmountPrev, weaponAmmoField, weaponHardpointField, hardpointSpawnedField;
         EventInfo bayLoadoutEvent;
         readonly Dictionary<Component, int> bayStationRanks = new Dictionary<Component, int>();
         Component[] previousBayMembers = Array.Empty<Component>();
@@ -1541,22 +1553,94 @@ namespace SuperBuccaneerS1A
             }
         }
 
+        // One walk over the door: its bombs (MountedMissile) and its gun, if one is fitted.
+        void RescanBay()
+        {
+            bayStoreScan = .5f;
+            bayScanHierarchy = transform.hierarchyCount;
+            bayStores = FindBayStores();
+            orderedBayStores = BayFiringOrder(bayStores);
+            bayFired.RemoveWhere(s => !s || Array.IndexOf(bayStores, s) < 0);
+            RefreshBayGun();
+        }
+
+        public Component FindBayGun()
+        {
+            if (!bayDoorNode) return null;
+            foreach (var c in bayDoorNode.GetComponentsInChildren<Component>(true))
+                if (c && c.GetType().Name == "Gun") return c;
+            return null;
+        }
+
+        // Public for the editor check (Verify runs it without play mode).
+        public void RefreshBayGun()
+        {
+            bayGun = FindBayGun();
+            BayGunFitted = bayGun ? 1 : 0;
+            if (BayGunFitted == 1) { HoldBayOpenForGun(); IgnoreBayGunColliders(); }
+        }
+
+        void HoldBayOpenForGun()
+        {
+            if (!bayDoorDriver) return;
+            bayOpenAmount = bayOpenAmount ?? Field(bayDoorDriver, "openAmount");
+            bayOpenAmountPrev = bayOpenAmountPrev ?? Field(bayDoorDriver, "openAmountPrev");
+            bayOpenTimer = bayOpenTimer ?? Field(bayDoorDriver, "openTimer");
+            if (bayOpenTimer != null && Read(bayOpenTimer, bayDoorDriver) < 1f) WriteFloat(bayOpenTimer, bayDoorDriver, 2f);
+            if (bayOpenAmount != null && Read(bayOpenAmount, bayDoorDriver) < 1f)
+            {
+                WriteFloat(bayOpenAmount, bayDoorDriver, 1f);
+                if (bayOpenAmountPrev != null) WriteFloat(bayOpenAmountPrev, bayDoorDriver, 1f);
+                bayLastAmount = 1f;   // a snap, not a turn: no winch run
+            }
+        }
+
+        // The gun mount's colliders (stock: a box on the root, a capsule on the pod) sit 5 mm under the turned door; they are
+        // kept from touching any collider of this aircraft. Set again only when the aircraft's colliders or the gun change.
+        void IgnoreBayGunColliders()
+        {
+            if (!bayGun) return;
+            var all = AircraftColliders(.5f);
+            int signature = OwnCollidersSignature() * 31 + bayGun.GetInstanceID();
+            if (Application.isPlaying && signature == bayGunColliderSignature) return;
+            bayGunColliderSignature = signature;
+            GameObject mount = null;
+            try
+            {
+                weaponHardpointField = weaponHardpointField ?? Field(bayGun, "hardpoint");
+                var hardpoint = weaponHardpointField?.GetValue(bayGun);
+                if (hardpoint != null)
+                {
+                    hardpointSpawnedField = hardpointSpawnedField ?? hardpoint.GetType().GetField("spawnedPrefab", Fields);
+                    mount = hardpointSpawnedField?.GetValue(hardpoint) as GameObject;
+                }
+            }
+            catch (Exception) { }
+            var root = mount ? mount.transform : (bayGun.transform.parent ? bayGun.transform.parent : bayGun.transform);
+            foreach (var c in root.GetComponentsInChildren<Collider>(true)) IgnoreAgainst(c, all);
+        }
+
+        int BayGunAmmo()
+        {
+            if (!bayGun) return 0;
+            weaponAmmoField = weaponAmmoField ?? Field(bayGun, "ammo");
+            return FastRead.Int(weaponAmmoField, bayGun, 0);
+        }
+
         void UpdateBombBay()
         {
             if (!bayDoorDriver) return;
+            if (Application.isPlaying)
+            {
+                // Loadouts spawn and change at runtime; rescan the door twice a second, and at once when the hierarchy changes.
+                bayStoreScan -= Time.deltaTime;
+                if (bayStoreScan <= 0f || transform.hierarchyCount != bayScanHierarchy) RescanBay();
+                if (BayGunFitted == 1) HoldBayOpenForGun();
+            }
             // 0.6.3: the hangar selection preview (held, non-networked) shows the bay turned open with its stores.
             float amount = previewHeld ? 1f : BayOpenAmount;
             if (Application.isPlaying)
             {
-                // Loadouts spawn and change at runtime; rescan the stores on the door twice a second.
-                bayStoreScan -= Time.deltaTime;
-                if (bayStoreScan <= 0f)
-                {
-                    bayStoreScan = .5f;
-                    bayStores = FindBayStores();
-                    orderedBayStores = BayFiringOrder(bayStores);
-                    bayFired.RemoveWhere(s => !s || Array.IndexOf(bayStores, s) < 0);
-                }
                 QueueOrderedBayReleases(orderedBayStores, amount, Time.time);
                 if (!previewHeld) UpdateBayWinch(amount);
             }
@@ -4419,6 +4503,19 @@ namespace SuperBuccaneerS1A
             r.SetPropertyBlock(ledBlock);
         }
 
+        // A WeaponInfo's display label: its shortName, or (1.3.1) its weaponName when shortName is blank, as on the stock 57mm
+        // cannon ("57mm Cannon" shows as 57MMCANNON), or the asset name.
+        FieldInfo infoWeaponName;
+        string WeaponLabel(UnityEngine.Object info)
+        {
+            if (!info) return "";
+            if (infoShortName == null || !infoShortName.DeclaringType.IsInstanceOfType(info)) infoShortName = FieldOf(info.GetType(), "shortName");
+            if (infoWeaponName == null || !infoWeaponName.DeclaringType.IsInstanceOfType(info)) infoWeaponName = FieldOf(info.GetType(), "weaponName");
+            string label = infoShortName?.GetValue(info) as string;
+            if (string.IsNullOrWhiteSpace(label)) label = infoWeaponName?.GetValue(info) as string;
+            return string.IsNullOrWhiteSpace(label) ? info.name : label;
+        }
+
         // Right-aligned, blank leading digits; a value that does not fit shows all nines.
         public static int[] LedDigits(int value, int cells)
         {
@@ -4506,9 +4603,7 @@ namespace SuperBuccaneerS1A
                 if (any)
                 {
                     if (stationInfo == null) { stationInfo = FieldOf(station.GetType(), "WeaponInfo"); stationAmmo = FieldOf(station.GetType(), "Ammo"); }
-                    var info = stationInfo?.GetValue(station) as UnityEngine.Object;
-                    if (info && infoShortName == null) infoShortName = FieldOf(info.GetType(), "shortName");
-                    if (info) name = infoShortName?.GetValue(info) as string ?? info.name;
+                    name = WeaponLabel(stationInfo?.GetValue(station) as UnityEngine.Object);
                     qty = stationAmmo?.GetValue(station) is int a ? a : 0;
                 }
                 if (refresh || name != shownWeaponName)
@@ -4941,7 +5036,9 @@ namespace SuperBuccaneerS1A
         {
             if (!bayScreenCleared) { bayScreenCleared = true; ClearBayTexture(); }
             float open = previewHeld ? 0f : BayOpenAmount;
-            if (open > 0f) bayCamUntil = Time.time + bayCamHold;
+            // 1.3.1: with the 57mm gun fitted the door stays open, but the bay camera stays off (pilot).
+            if (open > 0f && BayCameraAllowed) bayCamUntil = Time.time + bayCamHold;
+            else if (!BayCameraAllowed) bayCamUntil = -1f;
             if (bayCamOn && !bayCamFailed && bayCamErrors.Tripped)
             {
                 bayCamFailed = true;
@@ -4951,7 +5048,7 @@ namespace SuperBuccaneerS1A
             // 1.0.3 performance: the bay camera and the stores page are only seen on this aircraft's own cockpit screen, so they
             // run only in its cockpit view (every AI and remote SB-3 used to render a scene camera on each bomb run).
             bool viewed = CockpitViewed;
-            bool want = viewed && !bayCamFailed && Time.time < bayCamUntil && bayCamMount && bayCamTexture;
+            bool want = viewed && BayCameraAllowed && !bayCamFailed && Time.time < bayCamUntil && bayCamMount && bayCamTexture;
             if (want != bayCamOn) SetBayCamera(want);
             if (want) UpdateBayCamMask();
             if (want || !viewed || Time.time < bayScreenNext) return;
@@ -4959,23 +5056,27 @@ namespace SuperBuccaneerS1A
             try
             {
                 string name = ""; int left = 0; bool any = false;
-                foreach (var s in bayStores)
+                if (BayGunFitted == 1 && bayGun)
                 {
-                    if (!s) continue;
+                    // 1.3.1: the bay gun page: its name and rounds left.
                     any = true;
-                    firedField = firedField ?? Field(s, "fired");
-                    if (!(firedField != null && firedField.GetValue(s) is bool f && f)) left++;
-                    if (name.Length == 0)
+                    weaponInfoField = weaponInfoField ?? Field(bayGun, "info");
+                    name = WeaponLabel(weaponInfoField?.GetValue(bayGun) as UnityEngine.Object);
+                    left = BayGunAmmo();
+                }
+                else
+                    foreach (var s in bayStores)
                     {
-                        weaponInfoField = weaponInfoField ?? Field(s, "info");
-                        var info = weaponInfoField?.GetValue(s) as UnityEngine.Object;
-                        if (info)
+                        if (!s) continue;
+                        any = true;
+                        firedField = firedField ?? Field(s, "fired");
+                        if (!(firedField != null && firedField.GetValue(s) is bool f && f)) left++;
+                        if (name.Length == 0)
                         {
-                            if (infoShortName == null || !infoShortName.DeclaringType.IsInstanceOfType(info)) infoShortName = FieldOf(info.GetType(), "shortName");
-                            name = infoShortName?.GetValue(info) as string ?? info.name;
+                            weaponInfoField = weaponInfoField ?? Field(s, "info");
+                            name = WeaponLabel(weaponInfoField?.GetValue(s) as UnityEngine.Object);
                         }
                     }
-                }
                 if (!any) name = "EMPTY";
                 var text = LedText(name, bayScreenName?.Length ?? 0);
                 for (int i = 0; i < text.Length; i++) SetLedCell(bayScreenName[i], text[i], true);

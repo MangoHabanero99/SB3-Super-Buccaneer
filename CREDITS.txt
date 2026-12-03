@@ -8,5 +8,8 @@ Changes: a fade-out was added from 1:52.000 to the end (1:57.429); the arrangeme
 re-encoded as Ogg Vorbis, and again by Unity for the game package.
 This recording is not covered by the mod's "all rights reserved" terms for its aircraft art; it stays under CC BY 4.0.
 
+AGR-50 Heart Piercer launch sounds (the "phtunk" and the motor bark) - original, synthesised for this mod from noise and
+sine tones by build-scripts-0.3.3/agr50_sounds.py; no third-party or game audio.
+
 Built with Blueprinter by nikkorap (https://github.com/nikkorap/NOBlueprinter-Releases). Runs on BepInEx.
 Nuclear Option is by Shockfront Studios. This mod is not affiliated with or endorsed by Shockfront Studios.

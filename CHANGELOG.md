@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.3.1
+
+New weapons
+- AGR-50 Heart Piercer, released for the first time: a six-round silo for the inner and middle pylons firing fast laser-guided rockets. Each round slides off its rail with a launch thump, lights its motor 3 m ahead of the silo and accelerates to Mach 3. 4° launch circle, $150K a round, $1.0M a loaded silo. The silo takes the livery colour, and its launch sounds are original
+- 57mm cannon (150 rounds) in the bomb bay: the game's gun pod, sealed into the bay with a fitted adapter. While it is fitted the bay stays open and the bay camera is off. Drag and radar signature are as stock, and the pod takes the livery colour like the AGR pods
+- ATP-1 x6 on the inner pylons
+
+Lights and markings
+- Green formation light strips like the stock jets': under the front cockpit, two on the fin and one on each nacelle in line with the wing's trailing edge. They light with the gear down, the nav-light key turns them on with the gear up, and each goes dark when its section breaks off
+- Static dischargers on the ailerons, elevators and rudder
+- Service stencils on every livery: DANGER / KEEP CLEAR OF INTAKE, DANGER JET BLAST, NO PUSH, WALKWAY, FUEL F-34 and JACK points. Black lettering turns light grey on the dark liveries
+- New red DANGER EJECTION SEAT markings
+- The YE026 serial moved up into the tail panel and is 25 % bigger; the PALA/BDF roundel under the front cockpit moved aft by half its width
+
+Liveries
+- New livery for both factions: Woodland Stalker, a green, brown and black blob camouflage over the whole aircraft. Stores that take the livery colour are its tan brown
+- The night liveries are now called PALA Night Fighter and BDF Night Fighter
+
+Cockpit
+- The tac screen shows RADAR DMG once the radar is knocked out
+
+Performance
+- The airframe has 52 fewer vertices than 1.3.0, even with the new lights
+
 ## 1.3.0
 
 Damage
