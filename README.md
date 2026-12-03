@@ -62,7 +62,7 @@ The DLL's code is all in [`src`](src). [`BUILDING.md`](BUILDING.md) explains how
 - Built with [Blueprinter](https://github.com/nikkorap/NOBlueprinter-Releases) by nikkorap.
 - Runs on [BepInEx](https://github.com/BepInEx/BepInEx).
 - Nuclear Option is by Shockfront Studios. This mod is not affiliated with or endorsed by Shockfront Studios.
-
+- **Takeoff music:** "Prelude in C Major," composed by Johann Sebastian Bach. Metal arrangement and recording by **David KBD**, from [*Concerto Vol. 2: Classical Music Turned to METAL Assets Pack*](https://davidkbd.itch.io/concerto-vol2-classical-music-turned-to-metal-assets-pack). Licensed under [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/)
 
 The NOMNOM listing declares this (`isAiAssisted`).
 
