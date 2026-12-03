@@ -1,4 +1,4 @@
-# Super Buccaneer SB-3
+# SB-3 Super Buccaneer
 
 A Blueprinter aircraft mod for **Nuclear Option**: the SB-3 Super Buccaneer, a transonic, low-level strike jet.
 
@@ -6,7 +6,7 @@ A Blueprinter aircraft mod for **Nuclear Option**: the SB-3 Super Buccaneer, a t
 
 ## AI disclaimer
 
-Exterior Blender model and animations made by me from scratch, interior models (spars, ribs) and cockpit primarily designed with AI and tweaked as needed. No external assets were borrowed for the mod creation. Once I completed my model, I used AI to reduce vertex count on vertex-heavy areas (curves on canopy and fuselage/wings) and assist with designing damage model and damage model states in Blender. Coding of project entirely done with AI. Testing and verification done by me. A few small game pieces (pylon adapters, nose-gear parts, dash shape, faction insignia) are reused from Nuclear Option and stay Shockfront's.
+Exterior Blender model and animations made by me from scratch, interior models (spars, ribs) and cockpit primarily designed with AI and tweaked as needed. No external assets were borrowed for the mod creation. Once I completed my model, I used AI to reduce vertex count on vertex-heavy areas (curves on canopy and fuselage/wings) and assist with designing damage model and damage model states in Blender. Coding of project entirely done with AI. Testing and verification done by me.
 
 ## Requirements
 
@@ -59,13 +59,10 @@ The DLL's code is all in [`src`](src). [`BUILDING.md`](BUILDING.md) explains how
 
 ## Credits
 
-- **Takeoff music** — “Prelude in C Major,” composed by Johann Sebastian Bach. Metal arrangement and recording by **David KBD**, from [*Concerto Vol. 2: Classical Music Turned to METAL Assets Pack*](https://davidkbd.itch.io/concerto-vol2-classical-music-turned-to-metal-assets-pack). Licensed under [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/). Changes: a fade-out added from 1:52.000 to the end (1:57.429); arrangement and tempo unchanged; re-encoded as Ogg Vorbis. The same credit is embedded in the release DLL as `CREDITS.txt`.
 - Built with [Blueprinter](https://github.com/nikkorap/NOBlueprinter-Releases) by nikkorap.
 - Runs on [BepInEx](https://github.com/BepInEx/BepInEx).
 - Nuclear Option is by Shockfront Studios. This mod is not affiliated with or endorsed by Shockfront Studios.
-
-
-The NOMNOM listing declares this (`isAiAssisted`).
+- **Takeoff music:** "Prelude in C Major," composed by Johann Sebastian Bach. Metal arrangement and recording by **David KBD**, from [*Concerto Vol. 2: Classical Music Turned to METAL Assets Pack*](https://davidkbd.itch.io/concerto-vol2-classical-music-turned-to-metal-assets-pack). Licensed under [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/). Changes: a fade-out added from 1:52.000 to the end (1:57.429); arrangement and tempo unchanged; re-encoded as Ogg Vorbis. The same credit is embedded in the release DLL as `CREDITS.txt`.
 
 ## Usage rights
 
@@ -75,4 +72,4 @@ The NOMNOM listing declares this (`isAiAssisted`).
 
 **Takeoff music.** The takeoff music inside the release DLL is not covered by the reservation above. It is David KBD's recording, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (see Credits).
 
-**Game content.** Nuclear Option and its assets belong to Shockfront Studios. Most game content the mod uses (materials, textures, shaders, the pilots and the ejection seats) is loaded from your own copy of the game through Blueprinter, not shipped. Any part derived from the game's assets stays Shockfront's and is not covered above.
+**Game content.** Nuclear Option and its assets belong to Shockfront Studios. All game content the mod uses (materials, textures, shaders, the pilots and the ejection seats) is loaded from your own copy of the game through Blueprinter, not shipped.
