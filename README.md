@@ -1,4 +1,4 @@
-# Super Buccaneer SB-3
+# SB-3 Super Buccaneer
 
 A Blueprinter aircraft mod for **Nuclear Option**: the SB-3 Super Buccaneer, a transonic, low-level strike jet.
 
