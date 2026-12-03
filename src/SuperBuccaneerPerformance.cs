@@ -54,17 +54,66 @@ namespace SuperBuccaneerS1A
             return property.GetValue(instance, null) is bool flag ? flag : fallback;
         }
 
+        // 1.2.1 code scan: an int or int-sized enum field, as Convert.ToInt32(field.GetValue(instance)) without the box. A
+        // static field ignores the instance (CameraStateManager.cameraMode).
+        static readonly Dictionary<MemberInfo, Func<object, int>> ints = new Dictionary<MemberInfo, Func<object, int>>();
+        internal static int Int(FieldInfo field, object instance, int fallback)
+        {
+            if (field == null || (instance == null && !field.IsStatic)) return fallback;
+            if (!ints.TryGetValue(field, out var get))
+                ints[field] = get = IntSized(field.FieldType) ? Build<int>(field) : null;
+            if (get != null) return get(instance);
+            var value = field.GetValue(instance);
+            return value == null ? fallback : Convert.ToInt32(value);
+        }
+
+        static bool IntSized(Type t)
+        {
+            if (t.IsEnum) t = Enum.GetUnderlyingType(t);
+            return t == typeof(int) || t == typeof(short) || t == typeof(ushort) || t == typeof(sbyte) || t == typeof(byte);
+        }
+
+        // A reference-typed field (a component, a camera, ControlInputs, the singleton instance). FieldInfo.GetValue does not
+        // box these, but each call goes through the runtime's reflection path; this is a delegate call. Static fields ignore
+        // the instance.
+        static readonly Dictionary<MemberInfo, Func<object, object>> refs = new Dictionary<MemberInfo, Func<object, object>>();
+        internal static object Object(FieldInfo field, object instance)
+        {
+            if (field == null || (instance == null && !field.IsStatic)) return null;
+            if (!refs.TryGetValue(field, out var get))
+                refs[field] = get = !field.FieldType.IsValueType ? Build<object>(field) : null;
+            return get != null ? get(instance) : field.GetValue(instance);
+        }
+
+        // A struct field (RaycastHit, Vector3) copied out without the box; false when the field is missing or another type.
+        static class Structs<T> { internal static readonly Dictionary<MemberInfo, Func<object, T>> get = new Dictionary<MemberInfo, Func<object, T>>(); }
+        internal static bool Value<T>(FieldInfo field, object instance, out T value) where T : struct
+        {
+            value = default(T);
+            if (field == null || (instance == null && !field.IsStatic)) return false;
+            if (!Structs<T>.get.TryGetValue(field, out var get))
+                Structs<T>.get[field] = get = field.FieldType == typeof(T) ? Build<T>(field) : null;
+            if (get != null) { value = get(instance); return true; }
+            if (field.GetValue(instance) is T boxed) { value = boxed; return true; }
+            return false;
+        }
+
         static Func<object, T> Build<T>(FieldInfo field)
         {
             try
             {
-                if (field.IsStatic || field.DeclaringType == null) return null;
+                if (field.DeclaringType == null) return null;
                 var owner = field.DeclaringType;
                 var method = new DynamicMethod("sb3_get_" + field.Name, typeof(T), new[] { typeof(object) }, typeof(FastRead).Module, true);
                 var il = method.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(owner.IsValueType ? OpCodes.Unbox : OpCodes.Castclass, owner);
-                il.Emit(OpCodes.Ldfld, field);
+                if (field.IsStatic)
+                    il.Emit(OpCodes.Ldsfld, field);
+                else
+                {
+                    il.Emit(OpCodes.Ldarg_0);
+                    il.Emit(owner.IsValueType ? OpCodes.Unbox : OpCodes.Castclass, owner);
+                    il.Emit(OpCodes.Ldfld, field);
+                }
                 il.Emit(OpCodes.Ret);
                 var get = (Func<object, T>)method.CreateDelegate(typeof(Func<object, T>));
                 return get;
@@ -86,6 +135,40 @@ namespace SuperBuccaneerS1A
                 il.Emit(getter.IsVirtual ? OpCodes.Callvirt : OpCodes.Call, getter);
                 il.Emit(OpCodes.Ret);
                 return (Func<object, bool>)method.CreateDelegate(typeof(Func<object, bool>));
+            }
+            catch (Exception) { return null; }
+        }
+    }
+
+    // 1.2.1 code scan: FieldInfo.SetValue(instance, float) boxes the float on every write; the runtime wrote a dozen game
+    // floats per aircraft per frame that way (airbrake extension, BLC areas, dry thrust, flap schedule, aileron area).
+    // One stfld delegate per field instead; a field that is not a float on a class falls back to SetValue.
+    static class FastWrite
+    {
+        static readonly Dictionary<MemberInfo, Action<object, float>> floats = new Dictionary<MemberInfo, Action<object, float>>();
+
+        internal static void Float(FieldInfo field, object instance, float value)
+        {
+            if (field == null || instance == null) return;
+            if (!floats.TryGetValue(field, out var set)) floats[field] = set = Build(field);
+            if (set != null) set(instance, value);
+            else field.SetValue(instance, value);
+        }
+
+        static Action<object, float> Build(FieldInfo field)
+        {
+            try
+            {
+                var owner = field.DeclaringType;
+                if (field.IsStatic || field.IsInitOnly || field.FieldType != typeof(float) || owner == null || owner.IsValueType) return null;
+                var method = new DynamicMethod("sb3_set_" + field.Name, null, new[] { typeof(object), typeof(float) }, typeof(FastRead).Module, true);
+                var il = method.GetILGenerator();
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Castclass, owner);
+                il.Emit(OpCodes.Ldarg_1);
+                il.Emit(OpCodes.Stfld, field);
+                il.Emit(OpCodes.Ret);
+                return (Action<object, float>)method.CreateDelegate(typeof(Action<object, float>));
             }
             catch (Exception) { return null; }
         }

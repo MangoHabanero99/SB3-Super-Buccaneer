@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.3.0
+
+Damage
+- Stock-style damage on the whole aircraft: holes, tears, ragged edges, soot, pellet marks and crinkled panels are painted into the skin as the game's own aircraft do, instead of swapping in damaged models. Holes show a dark inside, not sky
+- Damage spreads onto the dorsal spines and nacelle tops from the sections around them; big panels break up into several smaller holes; the intakes tear from the front
+- The gear doors and the refuel probe take damage, and the probe snaps off at severe damage
+- When the aft fuselage breaks off, the main fuselage's open end is closed (it showed a 6 m tunnel)
+- The wing-root glove now breaks off with its intake, with a closed metal frame at both cut ends
+- Broken-off sections no longer get flung far or blow apart: each section's joints are capped like stock aircraft's
+
+Weapons
+- SB-3 Pave Spike: raises ground spotting range to 15 km (tanks to 13 km), costs $1.0M and adds a little radar signature
+- New CBO-400 x3 rack on the inner pylons
+- The AGM-48 x4 pod cowling takes the livery colour, like the AGR-24 pods
+
+Cockpit
+- The cockpit seen from outside: black floors and consoles, gaps closed, green screens and a picture of the real front dash. Nothing sticks out beside the windscreen or above the sill with the canopy open
+- The outer canopy glass now takes shadows like the stock glass, so it no longer glares where the airframe shades it
+- The THRUST gauges read correctly (they wound round more than twice)
+- Takeoff music: "Prelude in C Major" (Bach), metal arrangement by David KBD, CC BY 4.0 (see Credits)
+
+Models
+- Leaner intake ducts, control-surface hardware, engine flanges and engine tubes: fewer vertices, same look
+- The refuel probe's faces no longer show inside out
+
+Fixes
+- When the cockpit section breaks off, the map opens as on stock aircraft instead of a white screen
+- The cockpit no longer shows white holes or full detail at a distance after a breakup
+- Further double kill-feed reports fixed
+
+Performance
+- Per-frame field reads replaced by cached fast reads; dead code and repeated log lines removed
+
 ## 1.2.0
 
 New and rebuilt models

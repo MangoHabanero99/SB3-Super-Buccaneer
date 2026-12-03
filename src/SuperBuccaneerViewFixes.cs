@@ -37,7 +37,6 @@ namespace SuperBuccaneerS1A
         static object owner;                       // the Systems whose cockpit view applied the near cascade
         static int savedCount; static float saved2; static Vector2 saved3; static Vector3 saved4;
         static int appliedCount; static Vector3 appliedSplits; static float appliedDistance;
-        static bool logged;
 
         static UnityEngine.Object Asset()
         {
@@ -94,12 +93,6 @@ namespace SuperBuccaneerS1A
             else f4.SetValue(a, s);
             appliedCount = count; appliedSplits = count == 2 ? new Vector3(s.x, 0, 0) : count == 3 ? new Vector3(s.x, s.y, 0) : s;
             appliedDistance = d; owner = who;
-            if (!logged)
-            {
-                logged = true;
-                Debug.Log($"[Buccaneer] cockpit shadows: first cascade {NearCascadeMetres:F1} m of {d:F0} m; player {savedCount} cascades " +
-                          $"({saved2:F3} / {saved3.x:F3},{saved3.y:F3} / {saved4.x:F3},{saved4.y:F3},{saved4.z:F3}) -> {count}: {s.x:F4}, {s.y:F3}, {s.z:F3}.");
-            }
         }
 
         public static void Release(object who)
@@ -120,7 +113,6 @@ namespace SuperBuccaneerS1A
         Renderer[] renderers = new Renderer[0];
         readonly List<Renderer> hidden = new List<Renderer>();
         float refreshAt = -1f;
-        bool logged;
 
         public OwnAirframeHider(Transform root) { this.root = root; }
 
@@ -137,7 +129,6 @@ namespace SuperBuccaneerS1A
             {
                 refreshAt = Time.time + RefreshSeconds;
                 renderers = root.GetComponentsInChildren<Renderer>(false);   // stores and lost sections change the set
-                if (!logged) { logged = true; Debug.Log($"[Buccaneer] targeting camera: own airframe ({renderers.Length} renderers) hidden from it in both target modes (nose and rear mount)."); }
             }
         }
 

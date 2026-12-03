@@ -36,13 +36,13 @@ To update, replace the old `SB-3_Super_Buccaneer_<version>.dll` with the new one
 The single DLL holds the aircraft's code and its Blueprinter package. Blueprinter finds the package inside the DLL when the game loads. Check `BepInEx\LogOutput.log` or `Player.log` for:
 
 ```
-Super Buccaneer S.1A 1.2.0: runtime loaded, package SuperBuccaneerS1A_1.2.0.nobp embedded.
+Super Buccaneer S.1A 1.3.0: runtime loaded, package SuperBuccaneerS1A_1.3.0.nobp embedded.
 ```
 
 ## What's in it
 
-- **Weapons:** a rotating internal bomb bay and six wing pylons with standardised racks. The *SB-3 Pave Spike* laser designator pod can go on either outer pylon, and each pod adds one laser target (2 without pods, up to 4 with two).
-- **Damage:** the airframe breaks up into 29 sections. Each section's skin shows progressive damage, and wing roots and outer wings can fail from overstress.
+- **Weapons:** a rotating internal bomb bay and six wing pylons with standardised racks. The *SB-3 Pave Spike* laser designator pod can go on either outer pylon; each pod adds one laser target (2 without pods, up to 4 with two) and raises ground spotting range to 15 km.
+- **Damage:** the airframe breaks up into 29 sections. Each section's skin shows stock-style damage (holes, tears and soot) that grows with its damage stage, the refuel probe can snap off, and wing roots and outer wings can fail from overstress.
 - **Engines:** twin Spey turbofans with reheat plumes, and blown flaps (BLC) for short takeoffs.
 - **Cockpit:** a digital cockpit with a bomb-bay camera, a radar display, an overhead LED stores and laser display, MSL missile-warning panels and engine fire lamps.
 - **Fuel:** 6,000 kg internal.
@@ -59,6 +59,7 @@ The DLL's code is all in [`src`](src). [`BUILDING.md`](BUILDING.md) explains how
 
 ## Credits
 
+- **Takeoff music** — “Prelude in C Major,” composed by Johann Sebastian Bach. Metal arrangement and recording by **David KBD**, from [*Concerto Vol. 2: Classical Music Turned to METAL Assets Pack*](https://davidkbd.itch.io/concerto-vol2-classical-music-turned-to-metal-assets-pack). Licensed under [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/). Changes: a fade-out added from 1:52.000 to the end (1:57.429); arrangement and tempo unchanged; re-encoded as Ogg Vorbis. The same credit is embedded in the release DLL as `CREDITS.txt`.
 - Built with [Blueprinter](https://github.com/nikkorap/NOBlueprinter-Releases) by nikkorap.
 - Runs on [BepInEx](https://github.com/BepInEx/BepInEx).
 - Nuclear Option is by Shockfront Studios. This mod is not affiliated with or endorsed by Shockfront Studios.
@@ -71,5 +72,7 @@ The NOMNOM listing declares this (`isAiAssisted`).
 **Code: free to use.** The source code in this repository ([`src`](src) and [`tools`](tools)) may be read, used, changed and shared, in other mods too. A credit back to this project is appreciated.
 
 **Aircraft art: all rights reserved.** The 3D model, textures, liveries, cockpit art and the Blueprinter package built from them, inside the release DLL, belong to the author. You may download the mod and play with it. Do not re-upload, redistribute, modify or reuse the model or any of its art, in whole or in part, without the author's written permission.
+
+**Takeoff music.** The takeoff music inside the release DLL is not covered by the reservation above. It is David KBD's recording, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (see Credits).
 
 **Game content.** Nuclear Option and its assets belong to Shockfront Studios. Most game content the mod uses (materials, textures, shaders, the pilots and the ejection seats) is loaded from your own copy of the game through Blueprinter, not shipped. Any part derived from the game's assets stays Shockfront's and is not covered above.

@@ -152,30 +152,56 @@ namespace SuperBuccaneerS1A
             if (debris && !lodDebris.Contains(debris)) lodDebris.Add(debris);
         }
 
+        // 1.2.1 fix (pilot: after the cockpit broke off, a light surface filled the cabin and the skin holes showed paint):
+        // the debris group used to take its renderers while they were still in the aircraft's group, and Unity refused the
+        // second registration ("registered with more than one LODGroup", thousands of lines in Player.log), so the section's
+        // LOD1 hull drew at full detail inside its own skin. Now every group that loses renderers is set first, then the
+        // debris groups take them. A section leaving a body that is already debris (the radome after the cockpit) is taken
+        // out of that body's group the same way, not only out of the aircraft's.
+        readonly List<LODGroup> debrisLodGroups = new List<LODGroup>(8);
         void FlushDetachedLods()
         {
             if (lodDebris.Count == 0) return;
             if (TryGetComponent<LODGroup>(out var group))
             {
-                var lods = group.GetLODs();
+                int levelCount = group.GetLODs().Length;
+                var sources = new List<LODGroup>(debrisLodGroups.Count + 1) { group };
+                foreach (var g in debrisLodGroups) if (g && g != group) sources.Add(g);
+                var sourceLods = sources.Select(g => g.GetLODs()).ToArray();
+                var changed = new bool[sources.Count];
+                var taken = new List<(Transform debris, List<Renderer>[] own)>(lodDebris.Count);
                 var kept = new List<Renderer>();
                 foreach (var debris in lodDebris)
                 {
                     if (!debris) continue;
-                    var own = new List<Renderer>[lods.Length];
+                    debris.TryGetComponent<LODGroup>(out var existing);
+                    var own = new List<Renderer>[levelCount];
+                    for (int i = 0; i < levelCount; i++) own[i] = new List<Renderer>();
                     int moved = 0;
-                    for (int i = 0; i < lods.Length; i++)
+                    for (int s = 0; s < sources.Count; s++)
                     {
-                        kept.Clear();
-                        own[i] = new List<Renderer>();
-                        foreach (var r in lods[i].renderers)
+                        if (sources[s] == existing) continue;   // already this body's own group
+                        var lods = sourceLods[s];
+                        for (int i = 0; i < lods.Length && i < levelCount; i++)
                         {
-                            if (r && r.transform.IsChildOf(debris)) { own[i].Add(r); moved++; }
-                            else kept.Add(r);
+                            kept.Clear();
+                            foreach (var r in lods[i].renderers)
+                            {
+                                if (r && r.transform.IsChildOf(debris)) { own[i].Add(r); moved++; }
+                                else kept.Add(r);
+                            }
+                            if (kept.Count != lods[i].renderers.Length) { lods[i].renderers = kept.ToArray(); changed[s] = true; }
                         }
-                        lods[i].renderers = kept.ToArray();
                     }
-                    if (moved == 0) continue;
+                    if (moved > 0) taken.Add((debris, own));
+                }
+                // first release the renderers from every group that held them ...
+                for (int s = 0; s < sources.Count; s++)
+                    if (changed[s]) { sources[s].SetLODs(sourceLods[s]); if (s > 0) sources[s].RecalculateBounds(); }
+                // ... then give them to the debris bodies' groups
+                var heights = sourceLods[0];
+                foreach (var (debris, own) in taken)
+                {
                     // A debris body that already has a group (two sections leaving on one body) keeps what it has.
                     if (debris.TryGetComponent<LODGroup>(out var debrisGroup))
                     {
@@ -184,13 +210,13 @@ namespace SuperBuccaneerS1A
                             foreach (var r in had[i].renderers) if (r && !own[i].Contains(r)) own[i].Add(r);
                     }
                     else debrisGroup = debris.gameObject.AddComponent<LODGroup>();
-                    var levels = new LOD[lods.Length];
-                    for (int i = 0; i < lods.Length; i++) levels[i] = new LOD(lods[i].screenRelativeTransitionHeight, own[i].ToArray());
+                    var levels = new LOD[levelCount];
+                    for (int i = 0; i < levelCount; i++) levels[i] = new LOD(heights[i].screenRelativeTransitionHeight, own[i].ToArray());
                     debrisGroup.fadeMode = group.fadeMode;
                     debrisGroup.SetLODs(levels);
                     debrisGroup.RecalculateBounds();
+                    if (!debrisLodGroups.Contains(debrisGroup)) debrisLodGroups.Add(debrisGroup);
                 }
-                group.SetLODs(lods);
             }
             lodDebris.Clear();
         }
@@ -238,6 +264,12 @@ namespace SuperBuccaneerS1A
             previousDamageStates = null;
         }
 
+        // 1.2.1 (S2.A v.90): skins whose Light..Critical stages are texture damage (alpha holes, soot and dents in the
+        // native damage map) plus a dressing mesh of torn lips and hole walls. One flag per intactSkins entry.
+        [SerializeField] bool[] textureDamageSkins;
+        public void ConfigureTextureDamage(bool[] skins) { textureDamageSkins = skins; previousDamageStates = null; }
+        public bool TextureDamageSkin(int skin) => textureDamageSkins != null && skin >= 0 && skin < textureDamageSkins.Length && textureDamageSkins[skin];
+
         // 0.11.28 render cost. Parts that no ray from outside the intact aircraft reaches (Blender v.54 enclosure test over
         // every gear, bay and airbrake pose) are drawn only once they can be seen: when a damage skin that encloses them
         // shows a damage stage (or the exposed-engine skin), or when one of the sections around them, or their own, is lost.
@@ -246,7 +278,6 @@ namespace SuperBuccaneerS1A
         // as damageParts indices. Not latched, so a repaired aircraft hides them again.
         [SerializeField] Renderer[] hiddenInternals;
         [SerializeField] int[] hiddenSkinStart, hiddenSkinList, hiddenSectionStart, hiddenSectionList;
-        int hiddenInternalsShown = -1;
         bool hiddenInternalsDirty = true;
 
         public void ConfigureHiddenInternals(Renderer[] renderers, int[] skinStart, int[] skinList, int[] sectionStart, int[] sectionList)
@@ -266,6 +297,9 @@ namespace SuperBuccaneerS1A
                 if (skin < 0 || intactSkins == null || skin >= intactSkins.Length) continue;
                 var s = intactSkins[skin];
                 if (s && !s.enabled) return true;
+                // a texture-damage skin stays enabled; its holes open from the Light stage on
+                if (TextureDamageSkin(skin) && previousDamageStates != null && skinSection != null && skin < skinSection.Length &&
+                    skinSection[skin] < previousDamageStates.Length && previousDamageStates[skinSection[skin]] >= 1) return true;
                 if (sectionLost != null && skinSection != null && skin < skinSection.Length && sectionLost[skinSection[skin]]) return true;
             }
             if (sectionLost != null)
@@ -290,12 +324,6 @@ namespace SuperBuccaneerS1A
                 bool open = HiddenInternalOpen(i);
                 if (r.enabled != open) r.enabled = open;
                 if (open) shown++;
-            }
-            if (shown != hiddenInternalsShown)
-            {
-                // 1.0.3: logged at spawn only (a breakup changed it many times, one stack-traced log line each).
-                if (hiddenInternalsShown < 0) Debug.Log($"[Buccaneer] hidden internals: {shown} of {hiddenInternals.Length} shown at spawn.");
-                hiddenInternalsShown = shown;
             }
         }
 
@@ -338,8 +366,8 @@ namespace SuperBuccaneerS1A
         Camera GameMainCamera()
         {
             if (aircraft && ResolveCockpitCamera(aircraft.GetType()) &&
-                camInstance.GetValue(null) is UnityEngine.Object manager && manager &&
-                camMain.GetValue(manager) is Camera main && main)
+                ReadRef(camInstance, null) is UnityEngine.Object manager && manager &&
+                ReadRef(camMain, manager) is Camera main && main)
                 return main;
             return Camera.main;
         }
@@ -588,21 +616,39 @@ namespace SuperBuccaneerS1A
                 bindImpact.Invoke(this, new object[] { core, applyEvent, impactField });
             }
             BindDamageEvents(unitPart, applyEvent);
-            if (Application.isPlaying) BindSkinWear(unitPart, applyEvent);
+            if (Application.isPlaying) BindSkinDamage(unitPart, applyEvent);
         }
 
-        // 1.1.1 (S2.A v.81): the shared wear map shows only while the skins' _HitPoints stays 0 (SuperBuccaneerSkinWear.cs).
-        void BindSkinWear(Type unitPart, EventInfo applyEvent)
+        // 1.2.1 (S2.A v.90): the skins' _HitPoints carries the section's damage stage (SuperBuccaneerSkinDamage.cs), so the
+        // stock-style damage map's holes, soot and dents step with the stage meshes.
+        float[] skinStageHP;
+        Renderer[][] stageSkins;
+        bool[][] stageSkinLod1;
+        void BindSkinDamage(Type unitPart, EventInfo applyEvent)
         {
             try
             {
-                int n = SkinWear.Bind(this, damageParts, unitPart, applyEvent);
-                Debug.Log($"[Buccaneer] skin wear: _HitPoints held at {SkinWear.HeldHitPoints:F0} on the skins of {n} sections.");
+                skinStageHP = new float[damageParts.Length];
+                for (int i = 0; i < skinStageHP.Length; i++)
+                    skinStageHP[i] = SkinDamage.StageHitPoints[previousDamageStates != null && i < previousDamageStates.Length && previousDamageStates[i] > 0 ? previousDamageStates[i] : 0];
+                stageSkins = SkinDamage.Bind(damageParts, unitPart, applyEvent, i => skinStageHP[i], out stageSkinLod1);
+                int sections = 0, hybrid = 0;
+                foreach (var s in stageSkins) if (s != null) sections++;
+                if (textureDamageSkins != null) foreach (bool t in textureDamageSkins) if (t) hybrid++;
+                Debug.Log($"[Buccaneer] skin damage: stage hit points on the skins of {sections} sections; texture damage on {hybrid} skins.");
             }
             catch (Exception e)
             {
-                Debug.LogWarning("[Buccaneer] skin wear not bound; the shared wear fades as sections take damage: " + e.Message);
+                stageSkins = null;
+                Debug.LogWarning("[Buccaneer] skin damage not bound; the damage map follows raw hit points: " + e.Message);
             }
+        }
+
+        void SetSkinStage(int part, int state)
+        {
+            if (skinStageHP == null || stageSkins == null || part >= skinStageHP.Length) return;
+            skinStageHP[part] = SkinDamage.StageHitPoints[Mathf.Clamp(state, 0, SkinDamage.StageHitPoints.Length - 1)];
+            SkinDamage.Write(stageSkins[part], stageSkinLod1?[part], skinStageHP[part]);
         }
 
         // 1.1.1 performance. Game IL (0.34.6): UnitPart.hitPoints is written only by ApplyDamage, which always raises
@@ -829,6 +875,7 @@ namespace SuperBuccaneerS1A
                 visual.SetParent(debris.transform, true);
             }
             debrisBodies.Add(debris);
+            GuardDebris(debris);   // 1.2.1 debris energy guard
             DetachLods(debris.transform);
             hingeCoversDirty = true;   // UpdateBreakaways runs the check once at the end of this pass
 
@@ -935,8 +982,56 @@ namespace SuperBuccaneerS1A
             ownAirframeHider?.Dispose();
             bayCamErrors.Unhook();
             if (!Application.isPlaying) return;
+            RescueCamera();
             foreach (var debris in debrisBodies)
                 if (debris) Destroy(debris.gameObject);
+        }
+
+        // 1.2.1 (pilot: white screen and a dead game after waiting in a broken-off cockpit). The cockpit view parents the
+        // game's camera pivot to Unit.cockpitViewPoint, which rides our crew capsule. Once the capsule has left, stock
+        // removes the disabled aircraft after 30 s (Aircraft.WaitRemoveAircraft), and Aircraft.OnDestroy destroys every
+        // part, the capsule included (we destroy the debris bodies too), so the main camera went with it. Stock cockpits
+        // never leave their aircraft, so the game has no handler for this. Destroy is deferred to the end of the frame, so
+        // here, before anything goes, a camera pivot inside this aircraft or one of its debris bodies is unparented and the
+        // camera falls back to the free camera (SetFollowingUnit(null), as the game does with nothing to follow).
+        void RescueCamera()
+        {
+            try
+            {
+                var camType = Type.GetType("CameraStateManager, Assembly-CSharp");
+                var singleton = camType?.BaseType?.GetField("i", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                var cam = singleton?.GetValue(null) as Component;
+                if (!cam) return;
+                var pivot = camType.GetField("cameraPivot", Fields)?.GetValue(cam) as Transform;
+                var main = camType.GetField("mainCamera", Fields)?.GetValue(cam) as Camera;
+                bool Inside(Transform t) => t && (t.IsChildOf(transform) || debrisBodies.Any(d => d && t.IsChildOf(d.transform)) ||
+                                                 (crewCapsule && t.IsChildOf(crewCapsule.transform)));
+                if (!Inside(pivot) && !(main && Inside(main.transform))) return;
+                if (pivot) pivot.SetParent(null, true);
+                if (main && main.transform.parent != pivot) main.transform.SetParent(pivot ? pivot : null, true);
+                camType.GetMethod("SetFollowingUnit", Fields)?.Invoke(cam, new object[] { null });
+                Debug.LogWarning("[Buccaneer] camera rescued from the removed SB-3 wreck; switched to the free camera.");
+            }
+            catch (Exception e) { Debug.LogWarning("[Buccaneer] camera rescue failed: " + e.Message); }
+        }
+
+        // 1.2.1 (pilot: "Map, like stock"): a capsule that breaks off ends the flight as a stock escape capsule does. For
+        // the local player, EscapeCapsule.StartEjection calls Player.ShowMap(5): after 5 s of unpaused time the map opens
+        // with the mission-failed music and the game pauses. No death sound: the crew is alive. Local copy only, once.
+        void ShowMapAfterCapsuleLoss()
+        {
+            try
+            {
+                var gm = Type.GetType("GameManager, Assembly-CSharp");
+                var isLocal = gm?.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)
+                    .FirstOrDefault(m => m.Name == "IsLocalAircraft" && m.GetParameters().Length == 1 &&
+                                         m.GetParameters()[0].ParameterType.IsInstanceOfType(aircraft));
+                if (isLocal == null || !(isLocal.Invoke(null, new object[] { aircraft }) is bool local) || !local) return;
+                var player = aircraft.GetType().GetProperty("Player", Fields)?.GetValue(aircraft, null);
+                if (player is UnityEngine.Object po ? !po : player == null) return;
+                player.GetType().GetMethod("ShowMap", Fields, null, new[] { typeof(float) }, null)?.Invoke(player, new object[] { 5f });
+            }
+            catch (Exception e) { Debug.LogWarning("[Buccaneer] map after cockpit loss failed: " + e.Message); }
         }
 
         public void UpdateDamageVisuals()
@@ -962,6 +1057,7 @@ namespace SuperBuccaneerS1A
                 if (state == previousDamageStates[part]) continue;
                 previousDamageStates[part] = state;
                 hiddenInternalsDirty = true;
+                if (Application.isPlaying) SetSkinStage(part, state);
                 for (int skin = 0; skin < skinSection.Length; skin++)
                 {
                     if (skinSection[skin] != part) continue;
@@ -974,7 +1070,10 @@ namespace SuperBuccaneerS1A
                                        state >= 4 && critical ? critical :
                                        state >= 3 && severe ? severe : state >= 2 && damaged ? damaged :
                                        state >= 1 && light ? light : intactSkins[skin];
-                    if (intactSkins[skin]) intactSkins[skin].enabled = visible == intactSkins[skin];
+                    // A texture-damage skin keeps its intact mesh through Light..Critical (holes in the damage map) and
+                    // shows the stage mesh, its dressing, beside it; only the exposed-engine skin replaces it.
+                    bool textureDamage = TextureDamageSkin(skin);
+                    if (intactSkins[skin]) intactSkins[skin].enabled = textureDamage ? !(exposed && visible == exposed) : visible == intactSkins[skin];
                     if (light) light.enabled = visible == light;
                     if (damaged) damaged.enabled = visible == damaged;
                     if (severe) severe.enabled = visible == severe;
@@ -1004,8 +1103,8 @@ namespace SuperBuccaneerS1A
                 {
                     var lost = aeroLostTargets[k];
                     if (!lost) continue;
-                    lostArea.SetValue(lost, 0f);
-                    lostDrag.SetValue(lost, 0f);
+                    WriteFloat(lostArea, lost, 0f);
+                    WriteFloat(lostDrag, lost, 0f);
                 }
                 return;
             }
@@ -1028,13 +1127,13 @@ namespace SuperBuccaneerS1A
                 if (target)
                 {
                     float native = Mathf.Lerp(.5f, 1f, Mathf.Clamp01(Read(damageHP, target, 100f) * .01f));
-                    damageEffectiveness.SetValue(target, native * Mathf.Clamp01(1f - missing - .5f * loss));
+                    WriteFloat(damageEffectiveness, target, native * Mathf.Clamp01(1f - missing - .5f * loss));
                     if (missing >= .999f)
                     {
                         if (lostArea == null) lostArea = Field(target, "wingArea");
                         if (lostDrag == null) lostDrag = Field(target, "dragArea");
-                        lostArea.SetValue(target, 0f);
-                        lostDrag.SetValue(target, 0f);
+                        WriteFloat(lostArea, target, 0f);
+                        WriteFloat(lostDrag, target, 0f);
                         aeroLostTargets.Add(target);
                     }
                 }
@@ -1173,7 +1272,7 @@ namespace SuperBuccaneerS1A
             if (engineAttached && !nozzleAttached && !reheatOpenPipe[index]) OpenJetPipe(index);
 
             reheatStagesField = reheatStagesField ?? Field(nozzle, "afterburners");
-            var stages = reheatStagesField?.GetValue(nozzle) as IList;
+            var stages = ReadRef(reheatStagesField, nozzle) as IList;
             var stage = stages != null && stages.Count > 0 ? stages[0] : null;
             float amount = 0f;
             if (engineAttached && stage != null)
@@ -1193,15 +1292,16 @@ namespace SuperBuccaneerS1A
             float night = ReheatGain();
             // Native Afterburner.Run writes the nozzle glow from each stage's nozzleGlowBrightness; scale the authored value.
             if (stages != null)
-                foreach (var each in stages)
+                for (int s = 0; s < stages.Count; s++)   // 1.2.1 code scan: indexed (foreach over IList allocated an enumerator per frame)
                 {
+                    var each = stages[s];
                     if (each == null) continue;
                     reheatGlowField = reheatGlowField ?? each.GetType().GetField("nozzleGlowBrightness", Fields);
                     if (reheatGlowField == null) break;
                     if (!reheatGlowBase.TryGetValue(each, out float glowBase))
                         reheatGlowBase[each] = glowBase = Read(reheatGlowField, each);
                     // Native emission = white x afterburnerAmount x nozzleGlowBrightness, so hold it at the capped level.
-                    reheatGlowField.SetValue(each, glowBase * night * (amount > shown ? shown / amount : 1f));
+                    WriteFloat(reheatGlowField, each, glowBase * night * (amount > shown ? shown / amount : 1f));
                 }
             intensity *= night;
             if (pivot)
@@ -1413,9 +1513,9 @@ namespace SuperBuccaneerS1A
         public bool IsCockpitView()
         {
             if (!aircraft || !ResolveCockpitCamera(aircraft.GetType())) return false;
-            var manager = camInstance.GetValue(null) as UnityEngine.Object;
-            if (!manager || Convert.ToInt32(camMode.GetValue(null)) != 0) return false;
-            return camFollowing.GetValue(manager) is UnityEngine.Object following && following == aircraft;
+            var manager = ReadRef(camInstance, null) as UnityEngine.Object;
+            if (!manager || FastRead.Int(camMode, null, -1) != 0) return false;
+            return ReadRef(camFollowing, manager) is UnityEngine.Object following && following == aircraft;
         }
         void UpdateBayWinch(float amount)
         {
@@ -1763,6 +1863,9 @@ namespace SuperBuccaneerS1A
         static float Read(FieldInfo field, object instance, float fallback = 0) => FastRead.Float(field, instance, fallback);
         static bool ReadFlag(FieldInfo field, object instance) => FastRead.Bool(field, instance);
         static bool ReadFlag(PropertyInfo property, object instance) => FastRead.Bool(property, instance);
+        // 1.2.1 code scan: reference fields and float writes without FieldInfo.GetValue / SetValue (SuperBuccaneerPerformance.cs)
+        static object ReadRef(FieldInfo field, object instance) => FastRead.Object(field, instance);
+        static void WriteFloat(FieldInfo field, object instance, float value) => FastWrite.Float(field, instance, value);
 
         // The corresponding renderers provide world-space bounds extents for
         // submersion. This does not add contact geometry or change the meshes.
@@ -1889,7 +1992,7 @@ namespace SuperBuccaneerS1A
             if (Application.isPlaying)
             {
                 bool parked = false;
-                var inputs = controlInputs?.GetValue(aircraft);
+                var inputs = ReadRef(controlInputs, aircraft);
                 if (inputs != null)
                 {
                     bool loaded = false;
@@ -2343,8 +2446,9 @@ namespace SuperBuccaneerS1A
             if (!crewCapsule || !Application.isPlaying) return;
             if (crewRb == null) crewRb = Field(crewCapsule, "rb");
             if (crewDetached == null) crewDetached = Field(crewCapsule, "detachedFromUnit");
-            var rb = crewRb?.GetValue(crewCapsule) as Rigidbody;
-            var root = GetComponent<Rigidbody>();
+            var rb = ReadRef(crewRb, crewCapsule) as Rigidbody;
+            if (!airframe) airframe = GetComponent<Rigidbody>();
+            var root = airframe;
             if (rb && rb != root && rb != crewBodyConfigured)
             {
                 // Complex Physics gave the capsule its own body (welded to the forward hull). It has no volume of its
@@ -2353,9 +2457,7 @@ namespace SuperBuccaneerS1A
                 rb.centerOfMass = Vector3.zero;
                 rb.inertiaTensorRotation = Quaternion.identity;
                 rb.inertiaTensor = crewCapsuleInertia;
-                IgnoreCrewCollisions();
-                Debug.Log($"[Buccaneer] crew capsule {crewCapsule.name}: own body {rb.mass:F0} kg welded to {(crewCapsule.transform.parent ? crewCapsule.transform.parent.name : "its hull")}, " +
-                          $"{crewColliders?.Count(c => c && c.enabled) ?? 0} crew hit capsules, camera and ejection follow it.");
+                IgnoreCrewCollisions();   // 1.2.1: no log line (it repeated on every Complex Physics pass)
             }
             if (previewHeld && rb && rb != root && !rb.isKinematic)
             {
@@ -2374,10 +2476,10 @@ namespace SuperBuccaneerS1A
         //   - the controls are cut where they were (pilot: "just go off the inputs", like a stock dead pilot, whose state
         //     stops writing inputs): the fly-by-wire is switched off and pitch, roll, yaw and throttle are held at their
         //     values from the separation step, so the surfaces stay put and the engines keep their setting;
-        //   - the unit is disabled through the stock DisableUnit, as for a dead pilot (stock then removes the aircraft 30 s
-        //     later, as already happened when the forward hull, a critical part, was destroyed by damage);
-        //   - an AI crew ejects (Aircraft.StartEjectionSequence). A player ejects with the usual key.
-        // Disabling and ejecting run only on the copy with server or authority; the control hold runs on every copy.
+        //   - an AI crew ejects (Aircraft.StartEjectionSequence). A player ejects with the usual key. The game disables the
+        //     unit (and reports the kill) once, on pilot 0's death or at the end of the ejection; until 1.2.1 it was also
+        //     disabled here, which made a second kill report (see WreckAirframe).
+        // Ejecting runs only on the copy with server or authority; the control hold runs on every copy.
         // 1.0.3 fix (pilot: "Plane is still controllable after cockpit detaches"): PilotPlayerState.PlayerControls runs every
         // frame (UpdateState) without a cockpit check and keeps writing the player's throttle (PlayerThrottleAxis1Controls)
         // and brake, which is our airbrake airborne; the hold rewrote only the throttle and only in FixedUpdate, so the
@@ -2394,6 +2496,7 @@ namespace SuperBuccaneerS1A
                 if (!ReadFlag(crewDetached, crewCapsule)) return;
                 airframeWrecked = true;
                 WreckAirframe();
+                ShowMapAfterCapsuleLoss();
             }
             HoldControls();
         }
@@ -2420,10 +2523,13 @@ namespace SuperBuccaneerS1A
             bool server = isServer?.GetValue(aircraft, null) is bool s && s;
             bool authority = hasAuthority?.GetValue(aircraft, null) is bool a && a;
             if (!server && !authority) return;
-            // Aircraft.ServerDisableUnit calls ReportKilled on every call, without checking Unit.disabled, so disabling an
-            // aircraft the pilot's death (or anything else) already disabled posted a second "crashed" kill report.
+            // 1.2.1 (pilot: "Still getting instances of double killfeed for the SB-3 when I die once"). Aircraft.ServerDisableUnit
+            // calls ReportKilled on every call, and Pilot.ApplyDamage (0.34.6 IL) calls DisableUnit when pilot 0 dies without
+            // checking Unit.disabled. So disabling the airframe here, while the pilot in the falling capsule was still alive,
+            // reported the kill once now and again when the capsule hit the ground (1.1.1 only covered the opposite order). The
+            // game disables the aircraft itself, once: on pilot 0's death or at the end of the ejection sequence (which checks
+            // disabled). So the wreck is no longer disabled here; an AI crew is still told to eject.
             if (FieldOf(type, "disabled")?.GetValue(aircraft) is bool already && already) return;
-            MethodOf(type, "DisableUnit")?.Invoke(aircraft, null);
             object player = null;
             try { player = type.GetProperty("Player", Fields)?.GetValue(aircraft, null); } catch { }
             bool hasPlayer = player is UnityEngine.Object unityPlayer ? (bool)unityPlayer : player != null;
@@ -2434,13 +2540,13 @@ namespace SuperBuccaneerS1A
         // (until its crew is out) or the low-level AI throttle cap from moving the wreck's controls.
         void HoldControls()
         {
-            var inputs = controlInputs?.GetValue(aircraft);
+            var inputs = ReadRef(controlInputs, aircraft);
             if (inputs == null) return;
-            pitchInput?.SetValue(inputs, heldPitch);
-            rollInput?.SetValue(inputs, heldRoll);
-            yawInput?.SetValue(inputs, heldYaw);
-            throttle?.SetValue(inputs, heldThrottle);
-            brakeInput?.SetValue(inputs, heldBrake);
+            WriteFloat(pitchInput, inputs, heldPitch);
+            WriteFloat(rollInput, inputs, heldRoll);
+            WriteFloat(yawInput, inputs, heldYaw);
+            WriteFloat(throttle, inputs, heldThrottle);
+            WriteFloat(brakeInput, inputs, heldBrake);
         }
 
         // 1.0.3: gear doors tear off on ground contact (SuperBuccaneerGearDoors.cs).
@@ -2488,6 +2594,7 @@ namespace SuperBuccaneerS1A
         float[] nozzleFactor;
         List<KeyValuePair<object, float>>[] nozzleStages;
         FieldInfo nozzleHP, nozzleDetached, nozzleStageThrust;
+        int[][] nozzleHullIndex;
 
         void ResolveNozzleLoss()
         {
@@ -2534,6 +2641,19 @@ namespace SuperBuccaneerS1A
         {
             if (!nozzleLossResolved) ResolveNozzleLoss();
             if (nozzleHulls == null) return;
+            if (nozzleHullIndex == null)
+            {
+                // 1.2.1 code scan: each hull's damageParts index, found once (was Array.IndexOf per hull every physics step)
+                nozzleHullIndex = new int[nozzleHulls.Length][];
+                for (int i = 0; i < nozzleHulls.Length; i++)
+                {
+                    var hulls = nozzleHulls[i];
+                    if (hulls == null) continue;
+                    nozzleHullIndex[i] = new int[hulls.Length];
+                    for (int s = 0; s < hulls.Length; s++)
+                        nozzleHullIndex[i][s] = ReferenceEquals(hulls[s], null) || damageParts == null ? -1 : Array.IndexOf(damageParts, hulls[s]);
+                }
+            }
             for (int i = 0; i < nozzleHulls.Length; i++)
             {
                 var hulls = nozzleHulls[i];
@@ -2546,7 +2666,7 @@ namespace SuperBuccaneerS1A
                     bool gone = !hull || ReadFlag(nozzleDetached, hull);
                     if (!gone)
                     {
-                        int k = Array.IndexOf(damageParts, hull);
+                        int k = nozzleHullIndex[i][s];
                         gone = k >= 0 && sectionLost != null && k < sectionLost.Length && sectionLost[k];
                     }
                     float damage = gone ? 1f : Mathf.Clamp01((100f - Read(nozzleHP, hull, 100f)) / 100f);
@@ -2556,7 +2676,7 @@ namespace SuperBuccaneerS1A
                 if (factor >= nozzleFactor[i] - 1e-4f) continue;
                 nozzleFactor[i] = factor;
                 ApplyDryThrust(i);
-                foreach (var stage in nozzleStages[i]) nozzleStageThrust.SetValue(stage.Key, stage.Value * factor);
+                foreach (var stage in nozzleStages[i]) WriteFloat(nozzleStageThrust, stage.Key, stage.Value * factor);
             }
         }
 
@@ -2582,8 +2702,7 @@ namespace SuperBuccaneerS1A
                 j.massScale = 1f;
                 j.connectedMassScale = 1f / CapsuleWeldHullWeight;
             }
-            Debug.Log($"[Buccaneer] crew capsule weld stiffened: {joints.Length} joint(s) to {string.Join(", ", joints.Select(j => j.connectedBody ? j.connectedBody.name : "world"))} solve with the hull " +
-                      $"{CapsuleWeldHullWeight:F0}x heavier; capsule solver iterations {rb.solverIterations} / {rb.solverVelocityIterations}.");
+            // 1.2.1: no log line (it repeated on every Complex Physics pass)
         }
 
         // 1.0.1 negative-G limit (pilot: "limit the negative G limit ... to -3 to prevent wing snapping"). Native FlyByWire has
@@ -2644,9 +2763,10 @@ namespace SuperBuccaneerS1A
             if (fbwInstance == null) return;
             float current = Read(fbwGLimitField, fbwInstance, 0f);
             if (fbwBaseLimit < 0f || Mathf.Abs(current - fbwWritten) > 1e-4f) fbwBaseLimit = current;   // prefab value, or a game re-tune
-            bool on = fbwEnabledField.GetValue(fbwInstance) is bool e2 && e2 &&
-                      !(fbwAssistField != null && fbwAssistField.GetValue(aircraft) is bool assist && !assist);
-            float raw = fbwRawField != null && fbwRawField.GetValue(fbwInstance) is Vector3 rv ? rv.x : float.NaN;
+            // 1.2.1 code scan: same reads without boxing (every physics step). A missing or non-bool assist field counts as on.
+            bool on = ReadFlag(fbwEnabledField, fbwInstance) &&
+                      (fbwAssistField == null || FastRead.Bool(fbwAssistField, aircraft, true));
+            float raw = FastRead.Value(fbwRawField, fbwInstance, out Vector3 rv) ? rv.x : float.NaN;
             float upY = Vector3.Dot(transform.up, Vector3.up);
             // Test flights 4-6 (pilot: "both broke again past 3.5g"): with the limit bound and flight assist on, no stick-based
             // line ever fired (the first two builds also read the push sign the wrong way round, then inputsSmoothed.x never
@@ -2680,7 +2800,7 @@ namespace SuperBuccaneerS1A
             float target = !on || !fbwPushing && !FbwLimitPulls ? fbwBaseLimit
                 : fbwPushing ? Mathf.Max(.5f, -FbwNegativeGLimit + upY) : Mathf.Max(.5f, FbwPositiveGLimit - upY);
             float limit = !on || stickReversal ? target : Mathf.MoveTowards(current, target, FbwLimitSlew * Time.fixedDeltaTime);
-            if (Mathf.Abs(limit - current) > 1e-4f) fbwGLimitField.SetValue(fbwInstance, limit);
+            if (Mathf.Abs(limit - current) > 1e-4f) WriteFloat(fbwGLimitField, fbwInstance, limit);
             fbwWritten = limit;
         }
 
@@ -2694,7 +2814,7 @@ namespace SuperBuccaneerS1A
                 {
                     if (!canopy) continue;
                     if (canopyCollider == null) canopyCollider = Field(canopy, "ejectionCollider");
-                    var c = canopyCollider?.GetValue(canopy) as Collider;
+                    var c = ReadRef(canopyCollider, canopy) as Collider;
                     if (!c) continue;
                     if (!c.enabled) { ejectionIgnored.Remove(c); continue; }
                     if (ejectionIgnored.Contains(c)) continue;
@@ -2750,7 +2870,7 @@ namespace SuperBuccaneerS1A
 
             bool seatChanged = crewDismountSeats.Count != crewDismounts.Count;
             for (int i = 0; !seatChanged && i < crewDismounts.Count; i++)
-                seatChanged = (dismountedSeat?.GetValue(crewDismounts[i]) as Component) != crewDismountSeats[i];
+                seatChanged = (ReadRef(dismountedSeat, crewDismounts[i]) as Component) != crewDismountSeats[i];
             if (seatChanged || Time.time >= crewDismountCollidersAt)
             {
                 crewDismountColliders.Clear();
@@ -2875,7 +2995,6 @@ namespace SuperBuccaneerS1A
         // first frame. Hold that preview still on its settled-gear spawn pose instead of simulating it.
         FieldInfo networkedField;
         bool previewHeld;
-        float spawnClock;   // seconds since spawn, up to 3 s (ShiftOnCarrierElevator reads it)
         void FreezePreviewBodies()
         {
             foreach (var r in GetComponentsInChildren<Rigidbody>(true))
@@ -2895,17 +3014,10 @@ namespace SuperBuccaneerS1A
         {
             if (previewHeld || !aircraft || !Application.isPlaying) return;
             if (networkedField == null) networkedField = Field(aircraft, "networked");
-            if (!(networkedField?.GetValue(aircraft) is bool net) || net) return;
+            // 1.2.1 code scan: read without boxing (this runs every physics step for the aircraft's whole life)
+            if (networkedField == null || networkedField.FieldType != typeof(bool) || ReadFlag(networkedField, aircraft)) return;
             FreezePreviewBodies();
             previewHeld = true;
-            Debug.Log("[Buccaneer] Hangar preview (not networked): holding the aircraft still on its spawn pose.");
-        }
-
-        // 1.0.3: the spawn diagnostic is deleted (pilot: no debugging code in releases); only its clock stays, which the
-        // carrier-elevator shift reads.
-        void AdvanceSpawnClock()
-        {
-            if (Application.isPlaying && spawnClock < 3f) spawnClock += Time.fixedDeltaTime;
         }
 
         // 0.6.5: the held (kinematic) hangar preview settles on its springs like a simulated one, so it sags as the loadout
@@ -3008,7 +3120,7 @@ namespace SuperBuccaneerS1A
             }
             lastSimplePhysics = isSimple;
 
-            var rb = body.GetValue(massParts[0]) as Rigidbody;
+            var rb = ReadRef(body, massParts[0]) as Rigidbody;
             if (!rb) return;
 
             if (!isSimple)
@@ -3039,7 +3151,7 @@ namespace SuperBuccaneerS1A
             float total = 0f;
             for (int i = 0; i < massParts.Length; i++)
             {
-                bool counted = !massGone[i] && massCenters[i] && body.GetValue(massParts[i]) as Rigidbody == rb;
+                bool counted = !massGone[i] && massCenters[i] && ReadRef(body, massParts[i]) as Rigidbody == rb;
                 massOnRoot[i] = counted;
                 if (counted) total += massNow[i];
             }
@@ -3117,71 +3229,29 @@ namespace SuperBuccaneerS1A
             {
                 var p = kv.Key;
                 if (!p || kv.Value.x <= 0f) continue;   // a threshold of 0 or less switches native impact damage off
-                bool onRoot = partRbField.GetValue(p) as Rigidbody == root && !ReadFlag(detached, p);
+                bool onRoot = ReadRef(partRbField, p) as Rigidbody == root && !ReadFlag(detached, p);
                 float r = onRoot ? ratio : 1f;
                 if (Mathf.Abs(impactRatioApplied[p] - r) < .01f) continue;
                 var d = impactDamageField.GetValue(p);
                 if (d == null) continue;
-                impactThresholdField.SetValue(d, kv.Value.x * r);
-                impactMultiplierField.SetValue(d, kv.Value.y / r);
+                WriteFloat(impactThresholdField, d, kv.Value.x * r);
+                WriteFloat(impactMultiplierField, d, kv.Value.y / r);
                 impactRatioApplied[p] = r;
             }
         }
 
-        // 0.11.15 (pilot: on the Annex carrier the nose clips the deck on the way up). Hangar.SpawnAircraft places every
-        // aircraft at spawnTransform + forward x spawnOffset.z, and spawnOffset is per aircraft, so a carrier-only offset has
-        // to be applied here. The Annex aft side elevator (hangar_R1, the only Annex spot of ours that is an elevator) points
-        // the aircraft inboard; the radome and probe cleared the flight-deck edge by about 0.1 m over the 10 m climb (Unity
-        // sweep, SuperBuccaneerCarrier). Moving 1.0 m aft gives about 1.1 m at the nose; behind it is the open deck edge, and
-        // the main wheels stay on the platform. Only the simulating copy moves it, once, in the first second after spawn.
+        // 0.11.15 Annex carrier elevator shift: retired in 1.2.1 (code scan). The Annex carrier left the spawn hangars in
+        // 0.11.35 (land hangars only), so the runtime shift never fired; it still reflected on the spawning hangar for the
+        // first second of every spawn. The constants stay for the retired editor sweep (SuperBuccaneerCarrier).
         public const string CarrierElevatorUnit = "AssaultCarrier1";
         public const float CarrierElevatorShiftAft = 1.0f;
-        bool carrierShiftChecked;
-        PropertyInfo spawningHangarProperty;
-        void ShiftOnCarrierElevator()
-        {
-            if (carrierShiftChecked || !aircraft || !Application.isPlaying || previewHeld) return;
-            if (spawnClock > 1f) { carrierShiftChecked = true; return; }
-            if (spawningHangarProperty == null)
-                spawningHangarProperty = aircraft.GetType().GetProperty("NetworkspawningHangar", Fields);
-            Component hangar = null;
-            try { hangar = spawningHangarProperty?.GetValue(aircraft) as Component; } catch { }
-            if (!hangar) return;   // not known yet; try again next step
-            carrierShiftChecked = true;
-            var localSim = aircraft.GetType().GetProperty("LocalSim", Fields);
-            if (localSim != null && localSim.GetValue(aircraft) is bool local && !local) return;
-            if (!(Field(hangar, "elevator")?.GetValue(hangar) is bool elevator) || !elevator) return;
-            var unit = Field(hangar, "attachedUnit")?.GetValue(hangar) as Component;
-            var definition = unit ? Field(unit, "definition")?.GetValue(unit) as UnityEngine.Object : null;
-            var key = definition ? definition.GetType().GetField("jsonKey", Fields)?.GetValue(definition) as string : null;
-            if (key != CarrierElevatorUnit) return;
-            var spawn = Field(hangar, "spawnTransform")?.GetValue(hangar) as Transform;
-            Vector3 shift = -(spawn ? spawn.forward : transform.forward) * CarrierElevatorShiftAft;
-            // The root carries every part that has no own body; part bodies made by Complex Physics are unparented.
-            var bodies = new HashSet<Rigidbody>();
-            if (damageParts != null)
-                foreach (var part in damageParts)
-                    if (part && part.TryGetComponent<Rigidbody>(out var b)) bodies.Add(b);
-            if (crewCapsule && crewCapsule.TryGetComponent<Rigidbody>(out var capsuleBody)) bodies.Add(capsuleBody);
-            transform.position += shift;
-            if (TryGetComponent<Rigidbody>(out var rootBody)) rootBody.position = transform.position;
-            foreach (var b in bodies)
-            {
-                if (!b || b.transform.IsChildOf(transform)) continue;
-                b.transform.position += shift;
-                b.position = b.transform.position;
-            }
-            Physics.SyncTransforms();
-        }
 
         void FixedUpdate()
         {
             UpdateElevatorBlc();
             ApplyDamageToAerodynamics();
             HoldPreview();
-            AdvanceSpawnClock();
             if (previewHeld) { FreezePreviewBodies(); UpdateCrewCapsule(); PreviewSettle(Time.fixedDeltaTime); return; }
-            ShiftOnCarrierElevator();
             SyncAirframeMass(false);
             ScaleRootImpactDamage();
             UpdateCrewCapsule();
@@ -3191,6 +3261,56 @@ namespace SuperBuccaneerS1A
             UpdateEjectionClearance();
             UpdateWingLoads(Time.fixedDeltaTime);
             UpdateNegativeGLimit();
+            TrackDebrisReference(Time.fixedDeltaTime);
+            UpdateDebrisGuard();
+        }
+
+        // 1.2.1 debris energy guard (pilot: crash pieces fly "ridiculously far/high compared to stock planes"). Our sections
+        // are jointed to each other in closed loops (each tailplane to the fin and to the other tailplane, tensor joints),
+        // and the editor crash probe (SuperBuccaneerDamage.CrashProbe) caught such a group coming loose with the PhysX solver
+        // adding energy: the tail group left at up to 800 m/s and reached 1 km. It is chaotic (the same setup also ran
+        // clean), so no joint rating removes it. For DebrisGuardSeconds after a section leaves, its body may move no faster
+        // than DebrisSpeedMargin x the fastest the aircraft moved shortly before (decaying DebrisRefDecay m/s per s) and climb
+        // no faster than the aircraft's recent climb + DebrisClimbMargin. A piece shot off in flight keeps its momentum; only
+        // impossible launches are cut. Protective fail-safe; no logging.
+        public const float DebrisGuardSeconds = 6f, DebrisSpeedMargin = 1.1f, DebrisClimbMargin = 20f, DebrisRefDecay = 20f, DebrisMinSpeedCap = 20f;
+        float debrisRefSpeed, debrisRefClimb;
+        readonly List<(Rigidbody body, float until, float speedCap, float climbCap)> debrisGuard = new List<(Rigidbody, float, float, float)>(8);
+
+        void TrackDebrisReference(float dt)
+        {
+            if (!airframe) airframe = GetComponent<Rigidbody>();
+            if (!airframe) return;
+            var v = airframe.velocity;
+            debrisRefSpeed = Mathf.Max(v.magnitude, debrisRefSpeed - DebrisRefDecay * dt);
+            debrisRefClimb = Mathf.Max(v.y, debrisRefClimb - DebrisRefDecay * dt);
+        }
+
+        void GuardDebris(Rigidbody body)
+        {
+            if (!body || !Application.isPlaying) return;
+            for (int i = 0; i < debrisGuard.Count; i++) if (debrisGuard[i].body == body) return;
+            debrisGuard.Add((body, Time.fixedTime + DebrisGuardSeconds, Mathf.Max(debrisRefSpeed * DebrisSpeedMargin, DebrisMinSpeedCap),
+                             Mathf.Max(debrisRefClimb, 0f) + DebrisClimbMargin));
+        }
+
+        void UpdateDebrisGuard()
+        {
+            for (int i = debrisGuard.Count - 1; i >= 0; i--)
+            {
+                var g = debrisGuard[i];
+                if (!g.body || Time.fixedTime > g.until) { debrisGuard.RemoveAt(i); continue; }
+                var v = g.body.velocity;
+                var guarded = GuardVelocity(v, g.speedCap, g.climbCap);
+                if (guarded != v) g.body.velocity = guarded;
+            }
+        }
+
+        public static Vector3 GuardVelocity(Vector3 v, float speedCap, float climbCap)
+        {
+            if (v.y > climbCap) v.y = climbCap;
+            float s = v.magnitude;
+            return s > speedCap ? v * (speedCap / s) : v;
         }
 
         // ---------------------------------------------------------------- 0.11.18 wing structure and flex
@@ -3469,7 +3589,7 @@ namespace SuperBuccaneerS1A
         {
             float area = elevatorBaseArea * (1f + blcElevatorGain * blcBlowing);
             foreach (var elevator in blownElevators ?? Array.Empty<Component>())
-                if (elevator) aeroArea?.SetValue(elevator, area);
+                if (elevator) WriteFloat(aeroArea, elevator, area);
         }
         public static float BlcPressureFromRpm(float rpmFraction, float onset, float full) => Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(onset, full, rpmFraction));
         public static float BlcValve(float flapAmount, float onset, float full) => Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(onset, full, flapAmount));
@@ -3493,7 +3613,7 @@ namespace SuperBuccaneerS1A
             if (!jets[index] || jetThrust == null) return;
             float damage = nozzleFactor == null ? 1f : nozzleFactor[index];
             float bleed = 1f - blcBleedThrustLoss * blcValve * blcPressure;
-            jetThrust.SetValue(jets[index], dryThrust * damage * bleed);
+            WriteFloat(jetThrust, jets[index], dryThrust * damage * bleed);
         }
 
         void UpdateBlc(float flapAmount, float deltaTime)
@@ -3503,7 +3623,7 @@ namespace SuperBuccaneerS1A
             blcPressure = deltaTime > 0f ? Mathf.MoveTowards(blcPressure, target, blcResponse * deltaTime) : target;
             blcBlowing = Mathf.Clamp01(flapAmount) * blcPressure * (blcValve > 0f ? 1f : 0f);
             foreach (var wing in blownWings ?? Array.Empty<Component>())
-                if (wing) aeroArea?.SetValue(wing, wingAreaPerSide * (1f + blcWingGain * blcBlowing));
+                if (wing) WriteFloat(aeroArea, wing, wingAreaPerSide * (1f + blcWingGain * blcBlowing));
             for (int i = 0; i < (jets?.Length ?? 0); i++) ApplyDryThrust(i);
             if (highLiftDevices == null)
             {
@@ -3521,7 +3641,7 @@ namespace SuperBuccaneerS1A
                 if (!device || hlDeployed == null || hlRetracted == null) continue;
                 float clean = Read(hlRetracted, device);
                 if (clean <= 0f) continue;   // the device's Start has not run yet
-                hlDeployed.SetValue(device, clean * (Read(hlFactor, device, 1.35f) + blcFlapGain * blcBlowing));
+                WriteFloat(hlDeployed, device, clean * (Read(hlFactor, device, 1.35f) + blcFlapGain * blcBlowing));
             }
             if (blcTailNormal) blcTailNormal.localRotation = blcTailNormalRest * Quaternion.AngleAxis(-blcTailIncidence * blcBlowing, Vector3.right);
         }
@@ -3557,7 +3677,7 @@ namespace SuperBuccaneerS1A
             bool hold = weightOnWheels && speed < hlNativeRetracted[0];
             runwayFlapHold = hold ? 1f : Mathf.MoveTowards(runwayFlapHold, 0f, deltaTime / RunwayFlapRelease);
             for (int i = 0; i < highLiftDevices.Length; i++)
-                if (highLiftDevices[i]) hlSpeedRetracted.SetValue(highLiftDevices[i], HoldRetractedSpeed(hlNativeDeployed[i], hlNativeRetracted[i], runwayFlapHold));
+                if (highLiftDevices[i]) WriteFloat(hlSpeedRetracted, highLiftDevices[i], HoldRetractedSpeed(hlNativeDeployed[i], hlNativeRetracted[i], runwayFlapHold));
         }
 
         // ---------------------------------------------------------------- 0.9.0 (Blender v.22) cockpit lamps
@@ -3582,10 +3702,8 @@ namespace SuperBuccaneerS1A
         [SerializeField] Renderer[] lampFollowers;
         [SerializeField] Component jetLeft, jetRight;
         public float lampFlapsOn = .05f, lampBlcOn = .5f, lampBrakeOn = .05f, lampHookOn = .05f, lampFlashHz = 2f;
-        FieldInfo hookDeployed, hookAmount, jetOperable;   // lampFlashHz is unused since 1.0.3 (kept: a serialized field)
-        Component tailHook;
-        Type hookType;
-        float hookSearchClock;
+        // lampFlashHz is unused since 1.0.3 and lampHookOn since 1.2.1 (both kept: serialized fields)
+        FieldInfo jetOperable;
         bool fireArmedL, fireArmedR;
         public void ConfigureLamps(Renderer flaps, Renderer blc, Renderer hook, Renderer brakeLamp, Renderer fireL, Renderer fireR, Component left, Component right,
                                    Renderer host, Renderer[] followers)
@@ -3628,7 +3746,7 @@ namespace SuperBuccaneerS1A
             if (debrisBodies.Count != 0 && !gMeterNeedle.IsChildOf(transform)) return;
             if (aircraftAccel == null) aircraftAccel = Field(aircraft, "accel");
             float target = 1f;
-            if (aircraftAccel?.GetValue(aircraft) is Vector3 accel) target = LoadFactor(accel, Physics.gravity, transform.up);
+            if (FastRead.Value(aircraftAccel, aircraft, out Vector3 accel)) target = LoadFactor(accel, Physics.gravity, transform.up);
             if (float.IsNaN(target) || float.IsInfinity(target)) target = 1f;
             gMeterShown = snap ? target : Mathf.Lerp(gMeterShown, target, gMeterLag > 0f ? 1f - Mathf.Exp(-deltaTime / gMeterLag) : 1f);
             PoseAccelerometer(gMeterShown);
@@ -3665,9 +3783,8 @@ namespace SuperBuccaneerS1A
         [SerializeField] float fillDayIntensity;
         public void ConfigureFill(Light fill) { cockpitFill = fill; fillDayIntensity = fill ? fill.intensity : 0f; }
         float floodClock = -1f, levelSearchClock = -1f;
-        bool floodLogged;
-        static bool exposureLookupDone, levelLookupDone;
-        static FieldInfo exposureAdjustments, exposureMin, exposureMax, levelSun;
+        static bool levelLookupDone;
+        static FieldInfo levelSun;
         static Type levelInfoType;
         UnityEngine.Object levelInfo;
         public static float FloodDarkness(float sunElevation) => Mathf.InverseLerp(SunDayElevation, SunNightElevation, sunElevation);
@@ -3698,32 +3815,6 @@ namespace SuperBuccaneerS1A
             elevation = Mathf.Asin(Mathf.Clamp(-sun.transform.forward.y, -1f, 1f)) * Mathf.Rad2Deg;
             return true;
         }
-        bool ReadExposure(out float ev, out float dayEv, out float nightEv)
-        {
-            ev = dayEv = nightEv = 0f;
-            if (!aircraft || !ResolveCockpitCamera(aircraft.GetType())) return false;
-            if (!exposureLookupDone)
-            {
-                exposureLookupDone = true;
-                try
-                {
-                    var asm = aircraft.GetType().Assembly;
-                    var statics = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
-                    exposureAdjustments = asm.GetType("ExposureController", false)?.GetField("colorAdjustments", statics);
-                    var manager = asm.GetType("CameraStateManager", false);
-                    exposureMin = manager?.GetField("minExposure", Fields);
-                    exposureMax = manager?.GetField("maxExposure", Fields);
-                }
-                catch (Exception) { exposureAdjustments = null; }
-            }
-            var adjustments = exposureAdjustments?.GetValue(null);
-            var cameras = camInstance.GetValue(null);
-            if (adjustments == null || cameras == null || exposureMin == null || exposureMax == null) return false;
-            var parameter = adjustments.GetType().GetField("postExposure", Fields)?.GetValue(adjustments);
-            if (!(parameter?.GetType().GetProperty("value")?.GetValue(parameter) is float value)) return false;
-            ev = value; dayEv = Read(exposureMin, cameras); nightEv = Read(exposureMax, cameras);
-            return true;
-        }
         void UpdateFlood(bool live)
         {
             if (!cockpitFlood) return;
@@ -3738,7 +3829,6 @@ namespace SuperBuccaneerS1A
             {
                 cockpitFlood.intensity = day; cockpitFlood.color = FloodDayColor;
                 if (cockpitFill) cockpitFill.intensity = fillDay;
-                if (!floodLogged) { floodLogged = true; Debug.Log("[Buccaneer] cockpit flood: sun not readable, daytime intensity kept."); }
                 return;
             }
             float darkness = FloodDarkness(elevation);
@@ -3746,12 +3836,6 @@ namespace SuperBuccaneerS1A
             cockpitFlood.intensity = day * gain;
             cockpitFlood.color = Color.Lerp(FloodDayColor, FloodNightColor, darkness);
             if (cockpitFill) cockpitFill.intensity = fillDay * fillGain;
-            if (!floodLogged)
-            {
-                floodLogged = true;
-                string ev = ReadExposure(out float e, out float dayEv, out float nightEv) ? $"{e:F2} EV (game range {dayEv:F2} to {nightEv:F2})" : "not readable";
-                Debug.Log($"[Buccaneer] cockpit flood: sun {elevation:F1} deg, darkness {darkness:F2}, flood {day:F2} x {gain:F3}, fill {fillDay:F2} x {fillGain:F3}; exposure {ev}.");
-            }
         }
 
         // 0.9.1 throttle levers: Cockpit.Throttle.Animate turns each pivot throttle x range in Update; this LateUpdate overrides it with a
@@ -3795,18 +3879,6 @@ namespace SuperBuccaneerS1A
             float angle = ThrottleLeverAngle(throttle, throttleMil, throttleAfterburnerStart, throttleMilDegrees, throttleAfterburnerDegrees);
             foreach (var pivot in throttlePivots) if (pivot) pivot.localEulerAngles = new Vector3(angle, 0f, 0f);
         }
-        bool HookDown()
-        {
-            if (!tailHook && Time.time >= hookSearchClock)
-            {
-                hookSearchClock = Time.time + 1f;
-                if (hookType == null && aircraft) hookType = aircraft.GetType().Assembly.GetType("TailHook", false);
-                tailHook = hookType != null ? GetComponentInChildren(hookType, true) : null;
-                if (tailHook) { hookDeployed = Field(tailHook, "deployed"); hookAmount = Field(tailHook, "deployedAmount"); }
-            }
-            if (!tailHook) return false;
-            return (hookDeployed?.GetValue(tailHook) is bool down && down) || Read(hookAmount, tailHook) > lampHookOn;
-        }
         bool FireLamp(Component jet, ref bool armed)
         {
             if (!jet) return false;
@@ -3828,7 +3900,7 @@ namespace SuperBuccaneerS1A
             Show(lampFlaps, live && flapAmount > lampFlapsOn);
             Show(lampBlc, live && blcBlowing > lampBlcOn);
             Show(lampBrake, live && airbrake > lampBrakeOn);
-            Show(lampHook, live && HookDown());
+            Show(lampHook, false);   // 1.2.1: no tail hook since 0.11.35, so the HOOK lamp never lights (the search for one is gone)
             Show(lampFireL, live && FireLamp(jetLeft, ref fireArmedL));
             Show(lampFireR, live && FireLamp(jetRight, ref fireArmedR));
         }
@@ -3905,7 +3977,7 @@ namespace SuperBuccaneerS1A
                 if (!aileronParts[i]) continue;
                 if (aileronAreaField == null || !aileronAreaField.DeclaringType.IsInstanceOfType(aileronParts[i]))
                     aileronAreaField = aileronParts[i].GetType().GetField("wingArea", Fields);
-                aileronAreaField?.SetValue(aileronParts[i], aileronBaseAreas[i] * (1f + aileronDroopAreaGain * highLiftNow + blcAileronGain * blcBlowing));
+                WriteFloat(aileronAreaField, aileronParts[i], aileronBaseAreas[i] * (1f + aileronDroopAreaGain * highLiftNow + blcAileronGain * blcBlowing));
             }
             foreach (var link in trim ?? Array.Empty<Trim>())
             {
@@ -3986,7 +4058,6 @@ namespace SuperBuccaneerS1A
         public const float CockpitNearClip = .05f, StockCockpitNearClip = .2f;
         static FieldInfo camInstance, camMode, camFollowing, camMain;
         static bool camLookupDone;
-        bool nearClipLogged;
         Camera nearClipCamera;
         public static bool ResolveCockpitCamera(Type anyGameType)
         {
@@ -4011,10 +4082,10 @@ namespace SuperBuccaneerS1A
         void KeepCockpitNearClip()
         {
             if (!aircraft || !ResolveCockpitCamera(aircraft.GetType())) return;
-            var manager = camInstance.GetValue(null) as UnityEngine.Object;
-            bool inCockpit = manager && Convert.ToInt32(camMode.GetValue(null)) == 0 &&
-                             camFollowing.GetValue(manager) is UnityEngine.Object following && following == aircraft;
-            var camera = manager ? camMain.GetValue(manager) as Camera : null;
+            var manager = ReadRef(camInstance, null) as UnityEngine.Object;
+            bool inCockpit = manager && FastRead.Int(camMode, null, -1) == 0 &&
+                             ReadRef(camFollowing, manager) is UnityEngine.Object following && following == aircraft;
+            var camera = manager ? ReadRef(camMain, manager) as Camera : null;
             CockpitShadows.Keep(this, inCockpit && camera);   // 0.11.41: fine sun shadows in this cockpit (SuperBuccaneerViewFixes.cs)
             if (!inCockpit || !camera)
             {
@@ -4025,7 +4096,6 @@ namespace SuperBuccaneerS1A
                 return;
             }
             if (Mathf.Abs(camera.nearClipPlane - CockpitNearClip) < 1e-4f) return;
-            if (!nearClipLogged) { nearClipLogged = true; Debug.Log($"[Buccaneer] cockpit view: main camera near clip {camera.nearClipPlane:F2} m set to {CockpitNearClip:F2} m."); }
             camera.nearClipPlane = CockpitNearClip;
             nearClipCamera = camera;
         }
@@ -4037,12 +4107,12 @@ namespace SuperBuccaneerS1A
 
         void UpdateTailBrake(float deltaTime)
         {
-            var inputs = controlInputs?.GetValue(aircraft);
+            var inputs = ReadRef(controlInputs, aircraft);
             if (inputs == null || !brake || open == null) return;
             float target = TailBrakeTarget(Read(throttle, inputs, 1f));
             // 0.6.7 (pilot): deploy 50% slower, 1.5 -> 0.75 of full travel per second (0.67 s -> 1.33 s); retraction unchanged.
             brakeExtension = Mathf.MoveTowards(brakeExtension, target, deltaTime * (target > brakeExtension ? airbrakeOpenRate : airbrakeCloseRate));
-            open.SetValue(brake, brakeExtension);
+            WriteFloat(open, brake, brakeExtension);
         }
 
         // Use each native engine's RPM, including idle and shutdown spool-down.
@@ -4130,7 +4200,7 @@ namespace SuperBuccaneerS1A
             if (play) { UpdateOverhead(); UpdateLandingCamView(); }
             UpdateBombBay();
             if (play) { UpdateBayScreen(); if (viewed) UpdateAltimeter(viewEntered); }
-            var inputs = controlInputs?.GetValue(aircraft);
+            var inputs = ReadRef(controlInputs, aircraft);
             if (inputs != null && play)
             {
                 float yawNow = Read(yawInput, inputs);
@@ -4160,7 +4230,7 @@ namespace SuperBuccaneerS1A
                 if (debrisBodies.Count != 0 && (!g.visibleWheel.IsChildOf(transform) || !g.suspension.IsChildOf(transform))) continue;
                 if (!g.suspensionInClip) g.suspension.localPosition = g.suspensionRest;
                 float travel = Mathf.Clamp(Read(compression, g.station), 0, .40f);
-                if (travel > 0 && g.tireRadius > 0 && groundHit?.GetValue(g.station) is RaycastHit hit && hit.collider)
+                if (travel > 0 && g.tireRadius > 0 && FastRead.Value(groundHit, g.station, out RaycastHit hit) && hit.collider)
                 {
                     float normalTravel = Vector3.Dot(transform.up, hit.normal);
                     if (normalTravel > .5f)
@@ -4477,17 +4547,48 @@ namespace SuperBuccaneerS1A
                 targetCamC = FieldOf(aircraft.GetType(), "targetCam")?.GetValue(aircraft) as Component;
                 if (!targetCamC) return;
                 tcCam = FieldOf(targetCamC.GetType(), "cam"); tcUiCam = FieldOf(targetCamC.GetType(), "UICam"); tcMode = FieldOf(targetCamC.GetType(), "currentMode");
+                tcCanvasTarget = FieldOf(targetCamC.GetType(), "canvasObjectTarget"); tcCanvasLanding = FieldOf(targetCamC.GetType(), "canvasObjectLanding");
             }
-            var cam = tcCam?.GetValue(targetCamC) as Camera;
+            var cam = ReadRef(tcCam, targetCamC) as Camera;
             if (!cam || tcMode == null) return;
-            var ui = tcUiCam?.GetValue(targetCamC) as Camera;
+            var ui = ReadRef(tcUiCam, targetCamC) as Camera;
             if (cam.targetTexture && cam.targetTexture != landingCamTexture) stockCamTexture = cam.targetTexture;
             var want = landingCamTexture;
             if (cam.targetTexture != want) { cam.targetTexture = want; cam.ResetAspect(); }
             if (ui && ui.targetTexture != want) { ui.targetTexture = want; ui.ResetAspect(); }
             // 0.11.41: in target mode only; 0.11.42: both target modes (0 forward, 1 rear: TargetCam.Update moves the camera to
             // camMountRear, under our aft fuselage by the airbrake, when the target is over 135 deg off the nose), not landing (2)
-            ownAirframeHider?.Track(cam, Convert.ToInt32(tcMode.GetValue(targetCamC)) != 2);
+            ownAirframeHider?.Track(cam, FastRead.Int(tcMode, targetCamC, 0) != 2);
+            if ((!fitCanvasTarget || !fitCanvasLanding) && Time.time >= canvasFitNext)
+            {
+                canvasFitNext = Time.time + .25f;
+                FitWindowCanvas(tcCanvasTarget, ref fitCanvasTarget);
+                FitWindowCanvas(tcCanvasLanding, ref fitCanvasLanding);
+            }
+        }
+
+        // 1.2.1: stock TargetScreenUI / LandingScreenUI place target boxes, CCIP and landing markers at WorldToScreenPoint pixels
+        // x scaleVector (1, 1) under a bottom-left anchor, right only at canvas scale factor 1. The stock canvases scale with
+        // screen size from 360 x 240 matching width, so on our 424 x 240 window the factor was 1.178 and the red box sat 17.8 %
+        // farther from the bottom-left corner than its target. Matching height gives factor 1 (a 424 x 240 canvas, stock text size).
+        FieldInfo tcCanvasTarget, tcCanvasLanding;
+        GameObject fitCanvasTarget, fitCanvasLanding;
+        float canvasFitNext;
+        void FitWindowCanvas(FieldInfo field, ref GameObject done)
+        {
+            if (done || field == null || !targetCamC) return;
+            var go = field.GetValue(targetCamC) as GameObject;
+            if (!go) return;
+            foreach (var c in go.GetComponents<Component>())
+            {
+                if (!c || c.GetType().FullName != "UnityEngine.UI.CanvasScaler") continue;
+                var match = c.GetType().GetProperty("matchWidthOrHeight");
+                if (match == null) break;
+                match.SetValue(c, 1f, null);
+                done = go;
+                return;
+            }
+            done = go;   // no scaler: nothing to fit, stop polling this one
         }
 
         // ---------------------------------------------------------------- 1.0.3 canopy glass cracks
@@ -4632,7 +4733,7 @@ namespace SuperBuccaneerS1A
         bool SectionGone(Component part)
         {
             if (!part) return true;
-            if (sensorDetached?.GetValue(part) is bool d && d) return true;
+            if (ReadFlag(sensorDetached, part)) return true;
             int i = damageParts != null ? Array.IndexOf(damageParts, part) : -1;
             return i >= 0 && sectionLost != null && i < sectionLost.Length && sectionLost[i];
         }
@@ -4812,7 +4913,6 @@ namespace SuperBuccaneerS1A
             bayCam.useOcclusionCulling = false;
             bayCam.layerCullDistances = new float[32];
             bayCam.layerCullSpherical = false;
-            Debug.Log($"[Buccaneer] bay camera created on {bayCamMount.name} (settings from {(stock ? stock.name : "defaults")}), {bayCamTexture.width}x{bayCamTexture.height}, FoV {bayCamFov}.");
             return bayCam;
         }
 
