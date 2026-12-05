@@ -1,7 +1,7 @@
 {
   "id": "superbuccaneer.sb3",
   "displayName": "SB-3 Super Buccaneer",
-  "description": "Blueprinter aircraft: the SB-3 Super Buccaneer, a transonic low-level strike jet with an internal bomb bay, six wing pylons, a Pave Spike laser pod, AGR-50 Heart Piercer rockets, a bay-mounted 57mm cannon, progressive damage and breakup, and twelve liveries.",
+  "description": "A transonic low-level strike jet with an internal bomb bay, six wing pylons, a Pave Spike laser pod, AGR-50 Heart Piercer rockets, a bay-mounted 57mm cannon, progressive damage and breakup, and twelve 4K liveries. Brand new cockpit has switches and buttons that react based on user inputs. Designed to spawn at airfrields on the frontline as a faster ground attacker alternative to the A-19.",
   "tags": ["mod", "aircraft", "blueprinter", "strike"],
   "urls": [
     { "name": "info", "url": "https://github.com/MangoHabanero99/SB3-Super-Buccaneer" },
@@ -42,45 +42,6 @@
       "gameVersion": "0.34.6",
       "downloadUrl": "https://github.com/MangoHabanero99/SB3-Super-Buccaneer/releases/download/1.2.0/SB-3_Super_Buccaneer_1.2.0.dll",
       "hash": "sha256:4a74a778a7c616a4fcf1de282b8b34572bc4dd8c2c7e74b1f10ca565127d9db8",
-      "extends": { "id": "com.nikkorap.blueprinter", "version": "2.1.2" }
-    },    {
-      "fileName": "SB-3_Super_Buccaneer_1.1.0.dll",
-      "version": "1.1.0",
-      "category": "release",
-      "type": "addon",
-      "gameVersion": "0.34.6",
-      "downloadUrl": "https://github.com/MangoHabanero99/SB3-Super-Buccaneer/releases/download/1.1.0/SB-3_Super_Buccaneer_1.1.0.dll",
-      "hash": "sha256:3e1fb668f3af66bbb651a5abbb1392e5ae38021b2cee9a8c9717c79a523be937",
-      "extends": { "id": "com.nikkorap.blueprinter", "version": "2.1.2" }
-    },
-    {
-      "fileName": "SB-3_Super_Buccaneer_1.0.2.dll",
-      "version": "1.0.2",
-      "category": "release",
-      "type": "addon",
-      "gameVersion": "0.34.6",
-      "downloadUrl": "https://github.com/MangoHabanero99/SB3-Super-Buccaneer/releases/download/1.0.2/SB-3_Super_Buccaneer_1.0.2.dll",
-      "hash": "sha256:0eea725b019b2561caac1acadad8943c1fd73f587a41725f859bd942176f51c1",
-      "extends": { "id": "com.nikkorap.blueprinter", "version": "2.1.2" }
-    },
-    {
-      "fileName": "SB-3_Super_Buccaneer_1.0.1.dll",
-      "version": "1.0.1",
-      "category": "release",
-      "type": "addon",
-      "gameVersion": "0.34.6",
-      "downloadUrl": "https://github.com/MangoHabanero99/SB3-Super-Buccaneer/releases/download/1.0.1/SB-3_Super_Buccaneer_1.0.1.dll",
-      "hash": "sha256:015dccfe8472d37d512fe044679d9e7c72c82f16665c70f2b64a54c4715f6f9d",
-      "extends": { "id": "com.nikkorap.blueprinter", "version": "2.1.2" }
-    },
-    {
-      "fileName": "SB-3_Super_Buccaneer_1.0.0.dll",
-      "version": "1.0.0",
-      "category": "release",
-      "type": "addon",
-      "gameVersion": "0.34.6",
-      "downloadUrl": "https://github.com/MangoHabanero99/SB3-Super-Buccaneer/releases/download/1.0.0/SB-3_Super_Buccaneer_1.0.0.dll",
-      "hash": "sha256:57bfbd88d264e1465cac66f776cb49352ca85b6c7c0a6d68c740e2f2c7bc5502",
       "extends": { "id": "com.nikkorap.blueprinter", "version": "2.1.2" }
     }
   ]
