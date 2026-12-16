@@ -17,6 +17,7 @@ Improved
 Fixed
 - Removed misplaced vent panels on the fuselage and nacelles, and stray bare-metal marks between nacelle and fuselage
 - Refuel probe is clean paint again; nose gear door lost a seam line that didn't fit it
+- Tiny white specks on the fuselage and nacelles are gone, and the smeared paint patch on the inside of both engine nacelles is repainted
 
 Performance
 - Simpler collision hulls and fewer physics iterations, so crashes and breakups cost less
