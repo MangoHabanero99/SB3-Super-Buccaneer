@@ -36,7 +36,7 @@ To update, replace the old `SB-3_Super_Buccaneer_<version>.dll` with the new one
 The single DLL holds the aircraft's code and its Blueprinter package. Blueprinter finds the package inside the DLL when the game loads. Check `BepInEx\LogOutput.log` or `Player.log` for:
 
 ```
-Super Buccaneer S.1A 1.3.1: runtime loaded, package SuperBuccaneerS1A_1.3.1.nobp embedded.
+Super Buccaneer S.1A 1.3.2: runtime loaded, package SuperBuccaneerS1A_1.3.2.nobp embedded.
 ```
 
 ## What's in it
@@ -44,7 +44,7 @@ Super Buccaneer S.1A 1.3.1: runtime loaded, package SuperBuccaneerS1A_1.3.1.nobp
 - **Weapons:** a rotating internal bomb bay and six wing pylons with standardised racks. The bay can also carry a 57mm cannon (150 rounds). The *AGR-50 Heart Piercer*, a six-round silo of fast laser-guided rockets, goes on the inner and middle pylons. The *SB-3 Pave Spike* laser designator pod can go on either outer pylon; each pod adds one laser target (2 without pods, up to 4 with two) and raises ground spotting range to 15 km.
 - **Damage:** the airframe breaks up into 29 sections. Each section's skin shows stock-style damage (holes, tears and soot) that grows with its damage stage, the refuel probe can snap off, and wing roots and outer wings can fail from overstress.
 - **Engines:** twin Spey turbofans with reheat plumes, and blown flaps (BLC) for short takeoffs.
-- **Cockpit:** a digital cockpit with a bomb-bay camera, a radar display (RADAR DMG once the radar is hit), an overhead LED stores and laser display, MSL missile-warning panels and engine fire lamps.
+- **Cockpit:** a digital cockpit with a bomb-bay camera, a radar display (RADAR DMG once the radar is hit), an overhead LED stores and laser display, MSL missile-warning panels, an RWR lamp with a lock tone and engine fire lamps.
 - **Fuel:** 6,000 kg internal.
 - **Lights and markings:** green formation light strips like the stock jets' (lit with the gear down or by the nav-light key), static dischargers, and service stencils on every livery.
 - **Liveries:** twelve, picked at random like the stock aircraft's.

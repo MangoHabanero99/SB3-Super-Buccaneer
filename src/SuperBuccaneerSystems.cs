@@ -74,7 +74,7 @@ namespace SuperBuccaneerS1A
         [SerializeField] Transform canopyLatch;
         [SerializeField] Quaternion canopyLatchRest;
         const float CanopyLatchTravel = .12f, CanopyLatchDegrees = 48f;
-        public float parkedCanopyRate = .35f;
+        public float parkedCanopyRate = .22f;
         float parkedCanopy;
         FieldInfo canopyOpenAmount;
         // Static crew meshes follow the native pilots: hidden once that pilot has ejected or died.
@@ -334,7 +334,7 @@ namespace SuperBuccaneerS1A
         // shadows; it casts again (its prefab mode) once the camera is nearer. Checked every DamageShadowCheckInterval s.
         // Intact skins are untouched. The hidden internals need nothing: they have cast no shadows since 0.11.28
         // (SuperBuccaneerRenderCost turns shadows off on every enclosed part).
-        public const float DamageShadowFarDistance = 300f, DamageShadowCheckInterval = .25f;
+        public const float DamageShadowFarDistance = 120f, DamageShadowCheckInterval = .25f;
         Renderer[] damageShadowSkins;
         UnityEngine.Rendering.ShadowCastingMode[] damageShadowModes;
         float damageShadowCheckAt;
@@ -731,6 +731,7 @@ namespace SuperBuccaneerS1A
                 // 0.11.42: the 0.11.41 AI livery override is gone (pilot: "if camo selection is random then DO NOT FORCE CAMO
                 // SELECTION"); it also repainted the hangar preview, so the preview and the dropdown disagreed.
                 ownAirframeHider = new OwnAirframeHider(transform);   // 0.11.41: not in our own targeting camera
+                InitRwr();
             }
         }
         OwnAirframeHider ownAirframeHider;
@@ -976,6 +977,7 @@ namespace SuperBuccaneerS1A
 
         void OnDestroy()
         {
+            UnhookRwr();
             if (aircraft) bayLoadoutEvent?.RemoveEventHandler(aircraft, (Action)InvalidateBayOrder);
             if (aircraft && aircraftOnSetGearHandler != null) aircraftOnSetGear?.GetRemoveMethod(true)?.Invoke(aircraft, new object[] { aircraftOnSetGearHandler });
             CockpitShadows.Release(this);
@@ -1163,7 +1165,7 @@ namespace SuperBuccaneerS1A
         // emission reads several stops brighter at night. Flame, nozzle glow, flameholder and engine graphic all scale by
         // Lerp(1, ReheatNightLevel, darkness), darkness from the sun's elevation as for the cockpit flood (FloodDarkness).
         // If the sun cannot be read the daytime level is kept.
-        public const float ReheatNightLevel = .4f, ReheatNightInterval = .5f, ReheatBrightnessCap = .25f;
+        public const float ReheatNightLevel = .6f, ReheatNightInterval = .5f, ReheatBrightnessCap = .25f;
         FieldInfo reheatTemperatureField;
         static readonly int TemperatureId = Shader.PropertyToID("_Temperature");
         float reheatNightGain = 1f, reheatNightClock = -1f;
@@ -2771,7 +2773,9 @@ namespace SuperBuccaneerS1A
         // the capsule and it follows its hull, and the capsule body gets more solver iterations. Masses, break strength and
         // separation are unchanged.
         public const float CapsuleWeldHullWeight = 5f;
-        public const int CapsuleSolverIterations = 30, CapsuleVelocityIterations = 12;
+        // Perf pass: lowered from 30/12 -> 22/2 (PhysX applies the island's max solverIterations to all 55 joints;
+        // 22/2 cuts solver passes from 42 to 24 (-43%) while keeping 9G hull drift under 150 mm and the capsule weld stiff).
+        public const int CapsuleSolverIterations = 22, CapsuleVelocityIterations = 2;
         Rigidbody capsuleWeldBody;
         void StiffenCapsuleWeld(Rigidbody rb)
         {
@@ -3975,6 +3979,199 @@ namespace SuperBuccaneerS1A
         // aircraft's own cockpit view; AI, remote aircraft and the hangar preview never have it on.
         bool CockpitViewed => Application.isPlaying && lampHost && lampHost.enabled;
 
+        // RWR (ported from SB-10 Evictor, replacing the unused HOOK lamp): hooks Aircraft.onRadarWarning.
+        // Passive grey ping: quick blink (0.2 s); yellow detected ping: steady amber (1.0 s); red target lock:
+        // flashes bright red at 4 Hz and loops the synthesized 1200 Hz / 8 Hz pulsed RWR lock tone on SoundManager.RadarWarningMixer
+        // for the local pilot only, dropping as soon as Unit.CheckIsTarget(aircraft) reports false.
+        public float rwrBlink = .2f, rwrDetected = 1f, rwrFlashHz = 4f, rwrTargetHold = 2.5f, rwrLockCheck = .25f;
+        public float rwrToneHz = 1200f, rwrTonePulses = 8f, rwrToneDuty = .55f, rwrToneVolume = .35f;
+        Delegate rwrHandler;
+        FieldInfo rwrField, rwrIsTarget, rwrDetectedField, rwrEmitter;
+        float rwrBlinkUntil = -1f, rwrDetectedUntil = -1f, rwrTargetUntil = -1f, rwrNextCheck;
+        readonly Dictionary<object, float> rwrLastTarget = new Dictionary<object, float>();
+        readonly Dictionary<object, float> rwrLocks = new Dictionary<object, float>();
+        readonly List<object> rwrDrop = new List<object>();
+        MethodInfo rwrCheckIsTarget, rwrIsLocal;
+        AudioSource rwrSource;
+        bool rwrLooked;
+        MaterialPropertyBlock rwrMpb;
+        static readonly int PropBaseColor = Shader.PropertyToID("_BaseColor");
+        static readonly int PropColor = Shader.PropertyToID("_Color");
+        static readonly int PropEmissionColor = Shader.PropertyToID("_EmissionColor");
+
+        static FieldInfo FindFieldUp(Type t, string name)
+        {
+            for (; t != null; t = t.BaseType)
+            {
+                var f = t.GetField(name, Fields);
+                if (f != null) return f;
+            }
+            return null;
+        }
+
+        void InitRwr()
+        {
+            if (rwrHandler != null || !aircraft) return;
+            try
+            {
+                var ev = FindFieldUp(aircraft.GetType(), "onRadarWarning");
+                if (ev != null && ev.FieldType.IsGenericType)
+                {
+                    var arg = System.Linq.Expressions.Expression.Parameter(ev.FieldType.GetGenericArguments()[0], "w");
+                    var call = System.Linq.Expressions.Expression.Call(
+                        System.Linq.Expressions.Expression.Constant(this),
+                        typeof(Systems).GetMethod(nameof(RadarPing), Fields),
+                        System.Linq.Expressions.Expression.Convert(arg, typeof(object)));
+                    var handler = System.Linq.Expressions.Expression.Lambda(ev.FieldType, call, arg).Compile();
+                    ev.SetValue(aircraft, Delegate.Combine(ev.GetValue(aircraft) as Delegate, handler));
+                    rwrHandler = handler; rwrField = ev;
+                }
+            }
+            catch (Exception e) { Debug.LogWarning("[Buccaneer] Could not hook Aircraft.onRadarWarning: " + e.Message); }
+        }
+
+        void UnhookRwr()
+        {
+            if (rwrHandler != null && rwrField != null && aircraft)
+            {
+                try { rwrField.SetValue(aircraft, Delegate.Remove(rwrField.GetValue(aircraft) as Delegate, rwrHandler)); } catch { }
+                rwrHandler = null;
+            }
+            if (rwrSource && rwrSource.isPlaying) rwrSource.Stop();
+        }
+
+        void RadarPing(object w)
+        {
+            float now = Time.time;
+            rwrBlinkUntil = Mathf.Max(rwrBlinkUntil, now + rwrBlink);
+            if (w == null) return;
+            if (rwrIsTarget == null)
+            {
+                var wt = w.GetType();
+                rwrIsTarget = wt.GetField("isTarget", Fields);
+                rwrDetectedField = wt.GetField("detected", Fields);
+                rwrEmitter = wt.GetField("emitter", Fields);
+            }
+            if (rwrDetectedField?.GetValue(w) is bool d && d)
+            {
+                rwrDetectedUntil = Mathf.Max(rwrDetectedUntil, now + rwrDetected);
+                rwrBlinkUntil = Mathf.Max(rwrBlinkUntil, now + rwrDetected);
+            }
+            if (!(rwrIsTarget?.GetValue(w) is bool t) || !t) return;
+            var em = rwrEmitter?.GetValue(w) ?? this;
+            float hold = rwrTargetHold;
+            if (rwrLastTarget.TryGetValue(em, out var last) && now - last < 10f) hold = Mathf.Max(hold, (now - last) * 1.5f);
+            rwrLastTarget[em] = now;
+            rwrLocks[em] = now + hold;
+            rwrTargetUntil = Mathf.Max(rwrTargetUntil, now + hold);
+        }
+
+        void UpdateRwrLocks()
+        {
+            if (rwrLocks.Count == 0 || Time.time < rwrNextCheck) return;
+            rwrNextCheck = Time.time + rwrLockCheck;
+            rwrDrop.Clear();
+            float until = -1f;
+            foreach (var kv in rwrLocks)
+            {
+                bool keep = Time.time < kv.Value;
+                if (keep && kv.Key is Component c)
+                {
+                    if (!c) keep = false;
+                    else
+                    {
+                        if (rwrCheckIsTarget == null || !rwrCheckIsTarget.DeclaringType.IsInstanceOfType(c))
+                            rwrCheckIsTarget = c.GetType().GetMethod("CheckIsTarget", Fields, null, new[] { aircraft.GetType().BaseType ?? aircraft.GetType() }, null)
+                                               ?? c.GetType().GetMethods(Fields).FirstOrDefault(m => m.Name == "CheckIsTarget" && m.GetParameters().Length == 1);
+                        try { if (rwrCheckIsTarget != null && rwrCheckIsTarget.Invoke(c, new object[] { aircraft }) is bool still && !still) keep = false; }
+                        catch { }
+                    }
+                }
+                if (keep) until = Mathf.Max(until, kv.Value); else rwrDrop.Add(kv.Key);
+            }
+            foreach (var k in rwrDrop) rwrLocks.Remove(k);
+            rwrTargetUntil = rwrLocks.Count > 0 ? until : Mathf.Min(rwrTargetUntil, Time.time);
+        }
+
+        void UpdateRwrTone()
+        {
+            bool locked = Application.isPlaying && aircraft && Time.time < rwrTargetUntil;
+            if (!locked) { if (rwrSource && rwrSource.isPlaying) rwrSource.Stop(); return; }
+            if (!rwrLooked)
+            {
+                rwrLooked = true;
+                var asm = aircraft.GetType().Assembly;
+                const BindingFlags StaticAny = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+                rwrIsLocal = asm.GetType("GameManager")?.GetMethods(StaticAny).FirstOrDefault(m => m.Name == "IsLocalAircraft" && m.GetParameters().Length == 1);
+                rwrSource = gameObject.AddComponent<AudioSource>();
+                rwrSource.clip = CreateRwrLockTone();
+                rwrSource.loop = true;
+                rwrSource.playOnAwake = false;
+                rwrSource.spatialBlend = 0f;
+                rwrSource.volume = rwrToneVolume;
+                var sm = asm.GetType("SoundManager");
+                if (sm != null)
+                    foreach (var f in sm.GetFields(StaticAny))
+                        if (sm.IsAssignableFrom(f.FieldType) && f.GetValue(null) is UnityEngine.Object smi && smi)
+                        {
+                            if (FindFieldUp(sm, "RadarWarningMixer")?.GetValue(smi) is UnityEngine.Audio.AudioMixerGroup g)
+                                rwrSource.outputAudioMixerGroup = g;
+                            break;
+                        }
+            }
+            if (!rwrSource || rwrIsLocal == null) return;
+            bool local;
+            try { local = rwrIsLocal.Invoke(null, new object[] { aircraft }) is bool b && b; }
+            catch { local = false; }
+            if (local && !rwrSource.isPlaying) rwrSource.Play();
+            else if (!local && rwrSource.isPlaying) rwrSource.Stop();
+        }
+
+        AudioClip CreateRwrLockTone()
+        {
+            const int rate = 44100;
+            int period = Mathf.Max(1, Mathf.RoundToInt(rate / rwrTonePulses));
+            int on = Mathf.RoundToInt(period * rwrToneDuty);
+            var data = new float[period];
+            float ramp = rate * .004f;   // 4 ms edges, no clicks
+            for (int i = 0; i < on; i++)
+            {
+                float env = Mathf.Min(1f, Mathf.Min(i, on - 1 - i) / ramp);
+                float ph = 2f * Mathf.PI * rwrToneHz * i / rate;
+                data[i] = env * (.8f * Mathf.Sin(ph) + .2f * Mathf.Sin(3f * ph));
+            }
+            var clip = AudioClip.Create("SB3 RWR lock", period, 1, rate, false);
+            clip.SetData(data, 0);
+            return clip;
+        }
+
+        void UpdateRwr(bool live)
+        {
+            if (Application.isPlaying)
+            {
+                UpdateRwrLocks();
+                UpdateRwrTone();
+            }
+            if (!lampHook) return;
+            if (!live) { Show(lampHook, false); return; }
+            float now = Time.time;
+            bool locked = now < rwrTargetUntil;
+            bool detected = now < rwrDetectedUntil;
+            bool ping = now < rwrBlinkUntil;
+            bool on = locked ? (Mathf.FloorToInt(now * rwrFlashHz * 2f) % 2 == 0) : ping;
+            Show(lampHook, on);
+            if (on)
+            {
+                if (rwrMpb == null) rwrMpb = new MaterialPropertyBlock();
+                Color col = locked ? new Color(1f, .14f, .06f) : detected ? new Color(1f, .64f, .06f) : new Color(.92f, .86f, .68f);
+                float em = locked ? 3.2f : detected ? 2.5f : 1.9f;
+                rwrMpb.SetColor(PropBaseColor, col);
+                rwrMpb.SetColor(PropColor, col);
+                rwrMpb.SetColor(PropEmissionColor, col * em);
+                lampHook.SetPropertyBlock(rwrMpb);
+            }
+        }
+
         void UpdateLamps(float flapAmount, float airbrake)
         {
             bool live = Application.isPlaying && (!lampHost || lampHost.enabled);
@@ -3984,7 +4181,7 @@ namespace SuperBuccaneerS1A
             Show(lampFlaps, live && flapAmount > lampFlapsOn);
             Show(lampBlc, live && blcBlowing > lampBlcOn);
             Show(lampBrake, live && airbrake > lampBrakeOn);
-            Show(lampHook, false);   // 1.2.1: no tail hook since 0.11.35, so the HOOK lamp never lights (the search for one is gone)
+            UpdateRwr(live);
             Show(lampFireL, live && FireLamp(jetLeft, ref fireArmedL));
             Show(lampFireR, live && FireLamp(jetRight, ref fireArmedR));
         }

@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.3.2
+
+Added
+- RWR lamp in the cockpit (replaces the unused HOOK lamp): amber when a radar finds you, flashing red with a lock tone when you are locked
+- Leather glare shield, black instrument frames and cleaner high-contrast dials
+- Thicker gear doors with ribbed insides (they were paper-thin)
+
+Improved
+- All 12 liveries reworked: stock-like shading, gloss and metal variation, panel detail and weathering. Woodland Stalker is now a four-tone digital woodland
+- Cleaner damage panel: straight part lines, panel detail, no tail side view
+- New head-on weapon-panel icon drawn from the current airframe
+- Afterburner toned down in daylight, closer to stock
+- Canopy slides open more slowly, like the real thing
+
+Fixed
+- Removed misplaced vent panels on the fuselage and nacelles, and stray bare-metal marks between nacelle and fuselage
+- Refuel probe is clean paint again; nose gear door lost a seam line that didn't fit it
+
+Performance
+- Simpler collision hulls and fewer physics iterations, so crashes and breakups cost less
+- Fewer shadows: deep internals, tiny parts and far damage skins cast none
+- Canopy fasteners are drawn only from the cockpit; stores get LODs
+
+The download is larger (about 131 MB) because of the more detailed skins.
+
 ## 1.3.1
 
 New weapons

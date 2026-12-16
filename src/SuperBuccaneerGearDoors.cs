@@ -38,6 +38,7 @@ namespace SuperBuccaneerS1A
         sealed class Door
         {
             internal Transform node, homeParent;
+            internal Rigidbody body;
             internal Bounds bounds;                // mesh bounds, node-local
             internal bool loose;
         }
@@ -84,7 +85,9 @@ namespace SuperBuccaneerS1A
                 if (door.node.parent != door.homeParent) continue;
                 bool onAircraft = door.node.IsChildOf(root);
                 if (onAircraft && radarAlt > CheckRadarAlt) continue;
-                var body = door.node.GetComponentInParent<Rigidbody>();
+                var body = door.body;
+                if (!body || !door.node.IsChildOf(body.transform))
+                    door.body = body = door.node.GetComponentInParent<Rigidbody>();
                 if (!body) continue;
                 // 1.0.3 crash cost: a section lying still (a wreck, or debris at rest) can never move a door corner at
                 // BreakSpeed, so it is not probed; this stopped 4 rays per door every physics step on settled debris.
@@ -157,7 +160,7 @@ namespace SuperBuccaneerS1A
             var debris = node.gameObject.AddComponent<Rigidbody>();
             debris.mass = DoorMass;
             debris.interpolation = RigidbodyInterpolation.Interpolate;
-            debris.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
+            debris.collisionDetectionMode = CollisionDetectionMode.Discrete;
             debris.velocity = velocity;
             debris.angularVelocity = spin + UnityEngine.Random.insideUnitSphere * 4f;
             UnityEngine.Object.Destroy(node.gameObject, DebrisLifetime);
