@@ -87,6 +87,8 @@ namespace SuperBuccaneerS1A
     internal sealed class RenderTextureErrorWatch
     {
         public const string Message = "RenderTexture.Create failed";
+        // Unity 6 (game 0.35): the render graph's complaint about a camera output texture without depth
+        public const string RenderGraphMessage = "In the render graph API, the output Render Texture must have a depth buffer";
         public const int FailSafeErrors = 30;
         int whileOn, whileOff;
         volatile bool on;
@@ -113,7 +115,7 @@ namespace SuperBuccaneerS1A
 
         void OnLog(string message, string stackTrace, LogType type)
         {
-            if (message == null || !message.StartsWith(Message, StringComparison.Ordinal)) return;
+            if (message == null || !(message.StartsWith(Message, StringComparison.Ordinal) || message.StartsWith(RenderGraphMessage, StringComparison.Ordinal))) return;
             if (on) Interlocked.Increment(ref whileOn); else Interlocked.Increment(ref whileOff);
         }
     }

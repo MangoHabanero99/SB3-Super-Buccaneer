@@ -23,6 +23,24 @@ namespace SuperBuccaneerS1A
             if (found) Logger.LogInfo($"Super Buccaneer S.1A {ReleaseInfo.Version}: runtime loaded, package {ReleaseInfo.Package} embedded.");
             else Logger.LogError($"Super Buccaneer S.1A {ReleaseInfo.Version}: embedded package {ReleaseInfo.Package} is missing.");
         }
+
+        // Game 0.35: rebuild the SB-3's default loadout once Blueprinter has put it in the encyclopedia (GameCompat), which
+        // happens after the plugins load. Checked every 2 s; once done, only a reloaded definition does any work.
+        float nextLoadoutCheck;
+        bool loadoutFailed, hudFailed;
+
+        void Update()
+        {
+            if (loadoutFailed || UnityEngine.Time.unscaledTime < nextLoadoutCheck) return;
+            nextLoadoutCheck = UnityEngine.Time.unscaledTime + 2f;
+            try { GameCompat.ApplyDefaultLoadout(); }
+            catch (System.Exception e) { loadoutFailed = true; Logger.LogWarning("Super Buccaneer 0.35 default loadout failed: " + e.Message); }
+            if (!hudFailed)
+            {
+                try { GameCompat.FillPhysicalHudExtras(); }
+                catch (System.Exception e) { hudFailed = true; Logger.LogWarning("Super Buccaneer 0.35 physical HUD extras failed: " + e.Message); }
+            }
+        }
     }
 }
 #endif

@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.3.3
+
+Requires Nuclear Option 0.35 and Blueprinter 2.2.0 or newer.
+
+Game 0.35
+- Updated for Nuclear Option 0.35 (Unity 6): engine, wind and cockpit sounds, control surfaces, cockpit glass, the default loadout and section damage all work again
+- AI and distant SB-3s no longer break apart or fly off the map on spawn, and no longer flood the log with "too great a distance" errors
+
+Added
+- Stock-style boot sequence on the main screen: the SB-3 turns on the master screen with a spinning wireframe model and a systems-check log, and the physical HUD starts with the stock animation at the end
+- The three cockpit screens turn blue with the stock error text when the nose breaks off (replaces the RADAR DMG panel)
+- The overhead FLARES screen follows the selected countermeasure like the stock HUD: FLARES with the flare count, or POWER with the charge in percent when the jammer is selected
+
+Improved
+- Bomb bay loads sit in an arc that follows the round bay door: AGM-48 x16, PAB-80LR x16, PAB-125 x12, PAB-250 x8 and GPO-500 x4
+- Flare, ammo, laser and weapon readouts in the cockpit update 20 times a second
+- The weapon and flare/jammer readouts on the HUD are hidden in the SB-3, since the cockpit panels show them
+- White divider lines and the border on the master screen are gone
+
+Fixed
+- The dash POWER gauge now reads the full 0-100 % range (it stuck at 100 % with extra capacitors)
+
 ## 1.3.2
 
 Added

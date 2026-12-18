@@ -93,7 +93,7 @@ namespace SuperBuccaneerS1A
         [SerializeField] Component crewCapsule;
         [SerializeField] Collider[] crewColliders;
         [SerializeField] Vector3 crewCapsuleInertia = new Vector3(330f, 330f, 90f);
-        FieldInfo crewRb, crewDetached, partParentUnit;
+        FieldInfo crewRb, partParentUnit;
         Rigidbody crewBodyConfigured;
         public void ConfigureCrewCapsule(Component capsule, Collider[] colliders, Vector3 inertia)
         {
@@ -233,8 +233,8 @@ namespace SuperBuccaneerS1A
         bool[] breakRequested, sectionLost, jointBroken;
         int[] breakawayOrder;
         bool breakawaysInitialized, unitInitHooked, lastSimplePhysics = true, massWasSimple = true, mirroringImpact;
-        FieldInfo sectionDetached, sectionId, sectionMass, lostArea, lostDrag;
-        FieldInfo partSimplePhysics, attachInfoField, attachDetached;
+        FieldInfo sectionId, sectionMass, lostArea, lostDrag;
+        FieldInfo partSimplePhysics, attachInfoField;
         FieldInfo structuralThresholdField, aircraftSimplePhysics;
         MethodInfo requestDetach, notifyParentDetached, breakAllJoints, triggerJointBreak, takeDamageMethod, clientDamageMethod;
         PropertyInfo isServer, hasAuthority;
@@ -505,6 +505,15 @@ namespace SuperBuccaneerS1A
             unitInitHooked = true;
             try
             {
+                // 0.35 (pilot's log: every air-spawned AI SB-3 torn apart within 0.7 s): Aircraft.SetComplexPhysics runs
+                // CreateRB on every part, and a massless part (19 on the SB-3) writes mass 0, zero damping and its own centre
+                // onto the root body it shares. FixedUpdate's SyncAirframeMass put the core mass back, which was enough while
+                // the switch came from Update; in 0.35 it can come from Aircraft.SetPhysicsMode on UniTask's fixed-update
+                // loop, after our FixedUpdate, so one physics step ran with a near-massless root and the lift of an
+                // air-spawned aircraft threw the airframe apart. onSetPhysicsLod fires at the end of SetComplexPhysics (after
+                // CreateRB, CreateJoints and the root's reset), so the mass goes back in the same call.
+                var lodEvent = aircraft.GetType().GetEvent("onSetPhysicsLod", Fields);
+                if (lodEvent != null) lodEvent.GetAddMethod(true).Invoke(aircraft, new object[] { (Action)OnPhysicsLodSet });
                 var initEvent = aircraft.GetType().GetEvent("onInitialize", Fields);
                 if (initEvent != null)
                 {
@@ -525,6 +534,13 @@ namespace SuperBuccaneerS1A
             {
                 Debug.LogWarning("[Buccaneer] Could not hook Unit.onInitialize: " + e.Message);
             }
+        }
+
+        void OnPhysicsLodSet()
+        {
+            if (previewHeld || !aircraft) return;
+            if (aircraftSimplePhysics == null) aircraftSimplePhysics = Field(aircraft, "simplePhysics");
+            if (!ReadFlag(aircraftSimplePhysics, aircraft)) SyncAirframeMass(true);   // complex: fired after CreateRB
         }
 
         void OnUnitInitialized()
@@ -567,13 +583,14 @@ namespace SuperBuccaneerS1A
             attachInfoField = Field(part, "attachInfo");
             if (attachInfoField == null) return;
             var unitPart = attachInfoField.DeclaringType;
-            attachDetached = attachInfoField.FieldType.GetField("detachedFromParentPart", Fields);
-            sectionDetached = Field(part, "detachedFromUnit");
+            // 0.35: attachInfo is a struct (AttachInfo.Detached / Broken / Valid); UnitPart.IsDetached() reads it, and
+            // UnitPart.Break (what Unit.BreakPart ends in) sets Detached and Broken itself, so nothing is pre-set here.
+            // UnitPart.id is a DamageableIndex struct now, passed back to the game as it is.
             sectionId = Field(part, "id");
             sectionMass = Field(part, "mass");
             partSimplePhysics = Field(part, "simplePhysics");
             structuralThresholdField = Field(part, "structuralThreshold");
-            notifyParentDetached = unitPart.GetMethod("UnitPart_OnParentDetached", Fields);
+            notifyParentDetached = unitPart.GetMethod("UnitPart_OnParentDetach", Fields);
             breakAllJoints = part.GetType().GetMethod("BreakAllJoints", Fields);
             triggerJointBreak = unitPart.GetMethod("OnJointBreak", Fields);
             takeDamageMethod = unitPart.GetMethod("TakeDamage", Fields);
@@ -583,9 +600,13 @@ namespace SuperBuccaneerS1A
                 persistentIdNone = pType.GetProperty("None", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(null)
                                    ?? Activator.CreateInstance(pType);
             }
-            requestDetach = aircraft.GetType().GetMethod("DetachPart", Fields);
+            // 0.35: Unit.DetachPart(byte, ...) became Unit.BreakPart(DamageableIndex, velocity, relativePos), and
+            // Unit.Damage(byte, DamageInfo) became Unit.Damage(DamageableIndex, DamageInfo).
+            requestDetach = aircraft.GetType().GetMethod("BreakPart", Fields);
+            var indexType = sectionId?.FieldType;
             clientDamageMethod = aircraft.GetType().GetMethods(Fields)
-                .FirstOrDefault(m => m.Name == "Damage" && m.GetParameters().Length == 2 && m.GetParameters()[0].ParameterType == typeof(byte));
+                .FirstOrDefault(m => m.Name == "Damage" && m.GetParameters().Length == 2 &&
+                                     (indexType == null || m.GetParameters()[0].ParameterType == indexType));
             if (clientDamageMethod != null)
                 damageInfoType = clientDamageMethod.GetParameters()[1].ParameterType;
             isServer = aircraft.GetType().GetProperty("IsServer", Fields);
@@ -668,23 +689,21 @@ namespace SuperBuccaneerS1A
         {
             try
             {
-                var partDetached = unitPart.GetEvent("onPartDetached", Fields);
-                var parentDetached = unitPart.GetEvent("onParentDetached", Fields);
-                if (applyEvent == null || partDetached == null || parentDetached == null) return;
+                // 0.35: onPartDetached and onParentDetached are one event, OnDetach, raised both by UnitPart.Break and by
+                // UnitPart_OnParentDetach.
+                var partDetached = unitPart.GetEvent("OnDetach", Fields);
+                if (applyEvent == null || partDetached == null) return;
                 var self = typeof(Systems);
                 var bindDamage = self.GetMethod(nameof(BindDamageDirty), BindingFlags.Instance | BindingFlags.NonPublic)
                     .MakeGenericMethod(applyEvent.EventHandlerType.GetGenericArguments()[0]);
                 var bindPart = self.GetMethod(nameof(BindDetachDirty), BindingFlags.Instance | BindingFlags.NonPublic)
                     .MakeGenericMethod(partDetached.EventHandlerType.GetGenericArguments()[0]);
-                var bindParent = self.GetMethod(nameof(BindDetachDirty), BindingFlags.Instance | BindingFlags.NonPublic)
-                    .MakeGenericMethod(parentDetached.EventHandlerType.GetGenericArguments()[0]);
                 var bound = new HashSet<Component>();
                 foreach (var part in damageParts.Concat(damageAeroParts ?? Array.Empty<Component>()))
                 {
                     if (!part || !unitPart.IsInstanceOfType(part) || !bound.Add(part)) continue;
                     bindDamage.Invoke(this, new object[] { part, applyEvent });
                     bindPart.Invoke(this, new object[] { part, partDetached });
-                    bindParent.Invoke(this, new object[] { part, parentDetached });
                 }
                 damageEventsBound = bound.Count > 0;
                 // Spread the fallback polls of a formation over different frames.
@@ -718,11 +737,43 @@ namespace SuperBuccaneerS1A
             damagePollAt = Time.time + DamagePollInterval;
         }
 
+        // 0.35 Simplified-physics lift point (GameCompat.SplitLiftArm): after the game has made the aero job copies.
+        Component[] liftArmParts;
+        int liftArmMoved;
+        bool liftArmHooked;
+        System.Reflection.EventInfo unitInitEvent;
+        void SplitLiftArms()
+        {
+            if (liftArmParts == null) return;
+            if (GameCompat.SplitLiftArm(liftArmParts, ref liftArmMoved) > 0) return;   // still waiting for jobs
+            Debug.Log($"[Buccaneer] 0.35 lift arm: {liftArmMoved} lifting parts keep their arm in the aero job and push at their lift point in Simplified physics.");
+            liftArmParts = null;
+            UnhookLiftArm();
+        }
+        void OnUnitInitializedLiftArm() => SplitLiftArms();
+        void UnhookLiftArm()
+        {
+            if (!liftArmHooked) return;
+            liftArmHooked = false;
+            try { if (aircraft) unitInitEvent?.RemoveEventHandler(aircraft, (Action)OnUnitInitializedLiftArm); } catch { }
+        }
+
         void Start()
         {
             InitBreakaways();
+            if (Application.isPlaying && liftArmParts != null)
+            {
+                SplitLiftArms();
+                if (liftArmParts != null && aircraft)
+                {
+                    // subscribed here, after every AeroPart's Awake subscribed its own AeroPart_OnInitialize, so it runs after them
+                    unitInitEvent = aircraft.GetType().GetEvent("onInitialize", Fields);
+                    if (unitInitEvent != null) { unitInitEvent.AddEventHandler(aircraft, (Action)OnUnitInitializedLiftArm); liftArmHooked = true; }
+                }
+            }
             if (Application.isPlaying)
             {
+                GameCompat.RegisterRepairedAudio(aircraft, repairedAudio);   // 0.35: sources built in Awake, doppler list
                 bayLoadoutEvent = aircraft ? aircraft.GetType().GetEvent("onLoadoutChanged", Fields) : null;
                 bayLoadoutEvent?.AddEventHandler(aircraft, (Action)InvalidateBayOrder);
                 InitEffectAnchors();
@@ -791,7 +842,7 @@ namespace SuperBuccaneerS1A
                 var part = damageParts[i];
                 var visual = breakawayRoots[i];
                 if (!part || !visual || sectionLost[i]) continue;
-                if (part.transform.parent == null && ReadFlag(sectionDetached, part) && part.TryGetComponent<Rigidbody>(out var debris))
+                if (part.transform.parent == null && PartDetached(part) && part.TryGetComponent<Rigidbody>(out var debris))
                 {
                     AdoptBrokenSection(i, debris);
                     continue;
@@ -812,10 +863,6 @@ namespace SuperBuccaneerS1A
                     breakAllJoints?.Invoke(part, null);
                     triggerJointBreak?.Invoke(part, new object[] { 0f });
                 }
-                object info = attachInfoField.GetValue(part);
-                if (info != null && attachDetached != null)
-                    attachDetached.SetValue(info, true);
-
                 var vel = part.TryGetComponent<Rigidbody>(out var partRb)
                     ? partRb.velocity
                     : (airframeBody ? airframeBody.GetPointVelocity(part.transform.position) : Vector3.zero);
@@ -823,7 +870,7 @@ namespace SuperBuccaneerS1A
                 requestDetach.Invoke(aircraft, new object[] { sectionId.GetValue(part), vel, rel });
 
                 if (part.transform.parent == null && part.TryGetComponent<Rigidbody>(out var nowDebris) &&
-                    ReadFlag(sectionDetached, part))
+                    PartDetached(part))
                 {
                     AdoptBrokenSection(i, nowDebris);
                 }
@@ -975,8 +1022,12 @@ namespace SuperBuccaneerS1A
             return false;
         }
 
+        readonly HudTrim hudTrim = new HudTrim();   // 1.3.3: stock HUD weapon / countermeasure readouts off while flown
+
         void OnDestroy()
         {
+            hudTrim.Restore();
+            UnhookLiftArm();
             UnhookRwr();
             if (aircraft) bayLoadoutEvent?.RemoveEventHandler(aircraft, (Action)InvalidateBayOrder);
             if (aircraft && aircraftOnSetGearHandler != null) aircraftOnSetGear?.GetRemoveMethod(true)?.Invoke(aircraft, new object[] { aircraftOnSetGearHandler });
@@ -1821,7 +1872,7 @@ namespace SuperBuccaneerS1A
                     if (Field(station, sound)?.GetValue(station) is AudioSource audio && audio)
                         audio.Stop();
                 UnsubscribeGear(aircraft, "onSetGear", station, "LandingGear_OnSetGear");
-                UnsubscribeGear(dragPart, "onParentDetached", station, "LandingGear_OnPartDetached");
+                UnsubscribeGear(dragPart, "OnDetach", station, "LandingGear_OnPartDetached");   // 0.35: one OnDetach event
             }
             if (index == 2)
             {
@@ -1923,7 +1974,7 @@ namespace SuperBuccaneerS1A
             }
         }
         static readonly BindingFlags Fields = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-        FieldInfo fold, compression, steer, groundHit, groundDepth, open, flap, aeroArea, jetSpool, jetThrust, mass, body, detached, remote;
+        FieldInfo fold, compression, steer, groundHit, groundDepth, open, flap, aeroArea, jetSpool, jetThrust, mass, body, remote;
         FieldInfo controlInputs, throttle, brakeInput;
         FieldInfo pitchInput, rollInput, yawInput;
         float brakeExtension;
@@ -2000,7 +2051,8 @@ namespace SuperBuccaneerS1A
                     foreach (var r in surfaces) b.Encapsulate(r.bounds);
                     geometry[i] = b;
                 }
-                var size = Field(selected[0], "collisionSize");
+                // 0.35: AeroPart.collisionSize moved to UnitPart.collisionExtents (still a Vector3 copied into the job fields once).
+                var size = Field(selected[0], "collisionExtents") ?? Field(selected[0], "collisionSize");
                 var area = Field(selected[0], "wingArea");
                 var allocation = Field(selected[0], "JobFields");
                 var isCreated = allocation?.FieldType.GetProperty("IsCreated", Fields);
@@ -2029,6 +2081,7 @@ namespace SuperBuccaneerS1A
                     size.SetValue(selected[i], dimensions[i]);
                 Debug.Log("[Buccaneer] Initialized geometry-derived dimensions on " + selected.Length + " aerodynamic parts before job creation.");
                 AeroDimensionsReady = true;
+                liftArmParts = selected;   // 0.35: GameCompat.SplitLiftArm, from Start / Unit.onInitialize
             }
             catch (Exception e)
             {
@@ -2531,7 +2584,6 @@ namespace SuperBuccaneerS1A
         {
             if (!crewCapsule || !Application.isPlaying) return;
             if (crewRb == null) crewRb = Field(crewCapsule, "rb");
-            if (crewDetached == null) crewDetached = Field(crewCapsule, "detachedFromUnit");
             var rb = ReadRef(crewRb, crewCapsule) as Rigidbody;
             if (!airframe) airframe = GetComponent<Rigidbody>();
             var root = airframe;
@@ -2549,7 +2601,7 @@ namespace SuperBuccaneerS1A
             {
                 rb.velocity = Vector3.zero; rb.angularVelocity = Vector3.zero; rb.isKinematic = true;
             }
-            if (!previewHeld && rb && rb != root && !ReadFlag(crewDetached, crewCapsule))
+            if (!previewHeld && rb && rb != root && !PartDetached(crewCapsule))
                 StiffenCapsuleWeld(rb);   // 1.0.1
         }
 
@@ -2578,8 +2630,7 @@ namespace SuperBuccaneerS1A
             if (!crewCapsule || !aircraft || !Application.isPlaying) return;
             if (!airframeWrecked)
             {
-                if (crewDetached == null) crewDetached = Field(crewCapsule, "detachedFromUnit");
-                if (!ReadFlag(crewDetached, crewCapsule)) return;
+                if (!PartDetached(crewCapsule)) return;
                 airframeWrecked = true;
                 WreckAirframe();
                 ShowMapAfterCapsuleLoss();
@@ -2679,7 +2730,7 @@ namespace SuperBuccaneerS1A
         Component[][] nozzleHulls;
         float[] nozzleFactor;
         List<KeyValuePair<object, float>>[] nozzleStages;
-        FieldInfo nozzleHP, nozzleDetached, nozzleStageThrust;
+        FieldInfo nozzleHP, nozzleStageThrust;
         int[][] nozzleHullIndex;
 
         void ResolveNozzleLoss()
@@ -2702,7 +2753,6 @@ namespace SuperBuccaneerS1A
                 var any = hulls.FirstOrDefault(h => h);
                 if (!any) continue;
                 nozzleHP = nozzleHP ?? Field(any, "hitPoints");
-                nozzleDetached = nozzleDetached ?? Field(any, "detachedFromUnit");
                 if (nozzleHP == null) continue;
                 nozzleHulls[i] = hulls;
                 if (Field(jet, "nozzles")?.GetValue(jet) is Array nozzles)
@@ -2749,7 +2799,7 @@ namespace SuperBuccaneerS1A
                 {
                     var hull = hulls[s];
                     if (ReferenceEquals(hull, null)) continue;
-                    bool gone = !hull || ReadFlag(nozzleDetached, hull);
+                    bool gone = !hull || PartDetached(hull);
                     if (!gone)
                     {
                         int k = nozzleHullIndex[i][s];
@@ -3017,9 +3067,19 @@ namespace SuperBuccaneerS1A
             if (wingVapor != null) foreach (var section in wingVapor) if (section != null) section.idle = false;
         }
 
+        System.Collections.Generic.List<AudioSource> repairedAudio;
+
         void Awake()
         {
             InitializeAeroDimensions();
+            // 0.35: audio sources the 0.34.6 prefab does not carry, built before the game's first use of them
+            if (Application.isPlaying)
+            {
+                GameCompat.BindMasslessParts(aircraft);       // before the first physics-mode switch unparents them
+                repairedAudio = GameCompat.RepairAudio(aircraft, jets);
+                GameCompat.RepairWarningLights(aircraft);
+                GameCompat.FillStockTextures(aircraft);
+            }
             engineRotors = new[] { "Port Engine rotor", "Starboard Engine rotor" }
                 .Select(name => model.GetComponentsInChildren<Transform>(true).Single(t => t.name == name)).ToArray();
             compressorBlur = new Renderer[engineRotors.Length];
@@ -3060,7 +3120,6 @@ namespace SuperBuccaneerS1A
             {
                 mass = Field(massParts[0], "mass");
                 body = Field(massParts[0], "rb");
-                detached = Field(massParts[0], "detachedFromUnit");
             }
             if (aircraft)
             {
@@ -3184,7 +3243,7 @@ namespace SuperBuccaneerS1A
             for (int i = 0; i < n; i++)
             {
                 var part = massParts[i];
-                massGone[i] = !part || ReadFlag(detached, part);
+                massGone[i] = !part || PartDetached(part);
                 massNow[i] = part ? Read(mass, part) : 0f;
                 if (part && !massGone[i]) total += massNow[i];
             }
@@ -3317,7 +3376,7 @@ namespace SuperBuccaneerS1A
             {
                 var p = kv.Key;
                 if (!p || kv.Value.x <= 0f) continue;   // a threshold of 0 or less switches native impact damage off
-                bool onRoot = ReadRef(partRbField, p) as Rigidbody == root && !ReadFlag(detached, p);
+                bool onRoot = ReadRef(partRbField, p) as Rigidbody == root && !PartDetached(p);
                 float r = onRoot ? ratio : 1f;
                 if (Mathf.Abs(impactRatioApplied[p] - r) < .01f) continue;
                 var d = impactDamageField.GetValue(p);
@@ -3466,7 +3525,9 @@ namespace SuperBuccaneerS1A
             return massAttachedNow;
         }
 
-        bool PartGone(Component part) => !part || ReadFlag(sectionDetached, part);
+        bool PartGone(Component part) => !part || PartDetached(part);
+        // 0.35: UnitPart.detachedFromUnit is gone; see GameCompat.PartDetached.
+        static bool PartDetached(Component part) => GameCompat.PartDetached(part);
 
         void UpdateWingLoads(float dt)
         {
@@ -4172,12 +4233,67 @@ namespace SuperBuccaneerS1A
             }
         }
 
+        // ---------------------------------------------------------------- 2026-12-17 0.35 boot-up (docs/sb3-boot-sequence-design.md)
+        // The stock BootHandler on our tac screen runs the boot (ignition off until the first throttle input, boot text, screens
+        // pulse on). The SB-3's own instruments follow the same state: game BootHandler.IsBooting (set in its Start once a boot
+        // runs, cleared when the sequence ends) and Aircraft.Ignition. Cold: strip, lamps and bay screen dark. The first
+        // BootLampTestSeconds after the ignition comes on: lamp test (every lamp and LED cell lit). Then dark until the boot ends.
+        public const float BootLampTestSeconds = 1f;
+        const int BootReady = 0, BootCold = 1, BootLampTest = 2, BootStarting = 3;
+        static FieldInfo bootingField; static bool bootingBound;
+        FieldInfo ignitionField; bool ignitionSeen; float ignitionAt = -1f; int lastBootPhase;
+
+        int BootPhase()
+        {
+            if (!Application.isPlaying || !aircraft) return BootReady;
+            if (!bootingBound)
+            {
+                bootingBound = true;
+                bootingField = Type.GetType("BootHandler, Assembly-CSharp", false)?.GetField("IsBooting", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            }
+            if (bootingField == null || !(bootingField.GetValue(null) is bool booting) || !booting) return BootReady;
+            ignitionField = ignitionField ?? FieldOf(aircraft.GetType(), "Ignition");
+            bool ignition = ignitionField != null && ignitionField.GetValue(aircraft) is bool on && on;
+            if (!ignition) { ignitionSeen = false; return BootCold; }
+            if (!ignitionSeen) { ignitionSeen = true; ignitionAt = Time.time; }
+            return Time.time - ignitionAt < BootLampTestSeconds ? BootLampTest : BootStarting;
+        }
+
+        // The phase for this frame; on the way back to ready the overhead strip and bay screen are redrawn at once.
+        int UpdateBootPhase()
+        {
+            int phase = BootPhase();
+            if (phase == BootReady && lastBootPhase != BootReady) { overheadViewed = false; overheadNext = 0f; bayScreenNext = 0f; }
+            lastBootPhase = phase;
+            return phase;
+        }
+
+        // Lamp test: every digit cell shows 8 and every text cell 8 (the text atlas has its own index for it); else all blank.
+        void ShowBootCells(bool lit)
+        {
+            int textEight = LedTextChars.IndexOf('8');
+            foreach (var cells in new[] { ledFlares, ledLaserOn, ledLaserAvail, ledWeaponQty, bayScreenQty })
+                if (cells != null) foreach (var r in cells) SetLedCell(r, lit ? 8 : LedBlank, false);
+            foreach (var cells in new[] { ledWeaponName, bayScreenName })
+                if (cells != null) foreach (var r in cells) SetLedCell(r, lit ? textEight : 0, true);
+            SetLedCell(ledLaserSlash, lit ? LedSlash : LedBlank, false);
+        }
+
         void UpdateLamps(float flapAmount, float airbrake)
         {
             bool live = Application.isPlaying && (!lampHost || lampHost.enabled);
             UpdateFlood(live);
             if (lampHost && !lampHost.enabled)
                 foreach (var r in lampFollowers ?? Array.Empty<Renderer>()) Show(r, false);
+            int boot = live ? UpdateBootPhase() : BootReady;
+            if (boot != BootReady)
+            {
+                bool test = boot == BootLampTest;
+                foreach (var lamp in new[] { lampFlaps, lampBlc, lampBrake, lampFireL, lampFireR, lampHook }) Show(lamp, test);
+                ShowBootCells(test);
+                if (powerNeedle) powerNeedle.localRotation = powerNeedleRest * Quaternion.AngleAxis((test ? .5f : -.5f) * 2f * powerNeedleSweep, powerNeedleAxis);
+                return;
+            }
             Show(lampFlaps, live && flapAmount > lampFlapsOn);
             Show(lampBlc, live && blcBlowing > lampBlcOn);
             Show(lampBrake, live && airbrake > lampBrakeOn);
@@ -4478,7 +4594,7 @@ namespace SuperBuccaneerS1A
             PoseHighLift(flapAmount);
             UpdateLamps(flapAmount, brakeOpen);
             if (play && viewed) UpdateAccelerometer(Time.deltaTime, viewEntered);
-            if (play) { UpdateOverhead(); UpdateLandingCamView(); }
+            if (play) { UpdateOverhead(); UpdateLandingCamView(); hudTrim.Update(aircraft); }
             UpdateBombBay();
             if (play) { UpdateBayScreen(); if (viewed) UpdateAltimeter(viewEntered); }
             var inputs = ReadRef(controlInputs, aircraft);
@@ -4653,6 +4769,37 @@ namespace SuperBuccaneerS1A
         [SerializeField] Quaternion powerNeedleRest = Quaternion.identity;
         [SerializeField] float powerNeedleSweep = 60f;
         [SerializeField] RenderTexture landingCamTexture;
+        // 1.3.3 (pilot: "make the Flares display toggle between showing FLARES or POWER ... POWER as a percent", "it should behave
+        // just like stock does where it switches based on what is selected"): as the stock HUD countermeasure readout
+        // (CountermeasureIndicator, read from 0.35 IL) the FLARES screen follows CountermeasureManager.GetActiveCountermeasure:
+        // a FlareEjector shows FLARES and the flare count, anything else (the jammer) shows POWER and the charge in percent
+        // (PowerSupply.GetCharge x 100, rounded, as the stock "{0:F0}%"). The title swaps by material on the screen's display
+        // slot (cmFlaresTitle / cmPowerTitle); the POWER face carries a lit '%' after the three digit cells.
+        [SerializeField] Renderer cmScreen;
+        [SerializeField] int cmScreenSlot = 1;
+        [SerializeField] Material cmFlaresTitle, cmPowerTitle;
+        // 1.3.3 (pilot: "fix the power widget on the dash, it's not correctly reflecting power 0-100"): 0.35 PowerSupply's full
+        // charge is maxCharge + extraCapacitance (GetCharge divides by both; capacitor stores add to the second), and the needle
+        // divided by maxCharge alone, so it pinned at 100 % until the charge fell below the base capacity.
+        FieldInfo powerExtraField, cmManagerField;
+        MethodInfo cmActive;
+        Type flareEjectorType;
+        int shownCmMode = -1, shownPower = int.MinValue;   // -1 unknown, 0 FLARES, 1 POWER
+        UnityEngine.Material[] cmSlots;
+        public void ConfigureCountermeasureScreen(Renderer screen, int slot, Material flaresTitle, Material powerTitle)
+        { cmScreen = screen; cmScreenSlot = slot; cmFlaresTitle = flaresTitle; cmPowerTitle = powerTitle; }
+        void ShowCountermeasureTitle(bool power)
+        {
+            if (!cmScreen || !cmFlaresTitle || !cmPowerTitle) return;
+            if (cmSlots == null) cmSlots = cmScreen.sharedMaterials;
+            if (cmScreenSlot < 0 || cmScreenSlot >= cmSlots.Length) return;
+            cmSlots[cmScreenSlot] = power ? cmPowerTitle : cmFlaresTitle;
+            cmScreen.sharedMaterials = cmSlots;
+        }
+        // 1.3.3 (pilot: "the ammo / flare / weapon select screen needs to refresh much faster since that's the source of truth now
+        // for flares and ammo"): the strip and the bay stores page read 20 times a second (were 0.1 s and 0.25 s); a cell is
+        // still only rewritten when its value changes (ledShown), so the faster rate costs almost nothing.
+        public const float StoresReadoutSeconds = .05f;
         public const string LedTextChars = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-./()";
         public const int LedBlank = 10, LedDash = 11, LedSlash = 12, LedTextColumns = 10;
         static readonly int BaseMapST = Shader.PropertyToID("_BaseMap_ST");
@@ -4759,11 +4906,17 @@ namespace SuperBuccaneerS1A
             flareEjector = flareType != null ? GetComponentInChildren(flareType, true) : null;
             powerSupply = powerType != null ? GetComponentInChildren(powerType, true) : null;
             flareAmmo = MethodOf(flareType, "GetAmmo");
-            powerCharge = FieldOf(powerType, "charge"); powerMaxField = FieldOf(powerType, "maxCharge");
+            powerCharge = FieldOf(powerType, "charge"); powerMaxField = FieldOf(powerType, "maxCharge"); powerExtraField = FieldOf(powerType, "extraCapacitance");
+            flareEjectorType = flareType;
+            for (var t = aircraft.GetType(); t != null && cmManagerField == null; t = t.BaseType)
+                cmManagerField = t.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly)
+                    .FirstOrDefault(f => f.FieldType.Name == "CountermeasureManager");
+            cmActive = cmManagerField != null ? MethodOf(cmManagerField.FieldType, "GetActiveCountermeasure") : null;
             weaponManagerC = FieldOf(aircraft.GetType(), "weaponManager")?.GetValue(aircraft) as Component;
             currentStation = weaponManagerC ? FieldOf(weaponManagerC.GetType(), "currentWeaponStation") : null;
             laserGetter = MethodOf(aircraft.GetType(), "GetLaserDesignator");
-            Debug.Log($"[Buccaneer] overhead displays: flares {(flareEjector && flareAmmo != null ? "bound" : "MISSING")}, laser {(laserGetter != null ? "bound" : "MISSING")}, " +
+            Debug.Log($"[Buccaneer] overhead displays: flares {(flareEjector && flareAmmo != null ? "bound" : "MISSING")}, " +
+                      $"countermeasure select {(cmActive != null ? "bound" : "MISSING")}, FLARES/POWER titles {(cmScreen && cmFlaresTitle && cmPowerTitle ? "bound" : "MISSING")}, laser {(laserGetter != null ? "bound" : "MISSING")}, " +
                       $"weapon {(currentStation != null ? "bound" : "MISSING")}, power {(powerSupply && powerCharge != null ? "bound" : "MISSING")}; " +
                       $"{(ledFlares?.Length ?? 0) + (ledLaserOn?.Length ?? 0) + (ledLaserAvail?.Length ?? 0) + (ledWeaponName?.Length ?? 0) + (ledWeaponQty?.Length ?? 0) + (ledLaserSlash ? 1 : 0)} LED cells, " +
                       $"needle {(powerNeedle ? "bound" : "MISSING")}, landing camera texture {(landingCamTexture ? landingCamTexture.width + "x" + landingCamTexture.height : "MISSING")}.");
@@ -4772,15 +4925,34 @@ namespace SuperBuccaneerS1A
         void UpdateOverhead()
         {
             if (!CockpitViewed) { overheadViewed = false; return; }
+            if (lastBootPhase != BootReady) return;   // 0.35 boot: UpdateLamps holds the strip dark or in its lamp test
             if (overheadViewed && Time.time < overheadNext) return;
             bool refresh = !overheadViewed;
             overheadViewed = true;
-            overheadNext = Time.time + .1f;
+            overheadNext = Time.time + StoresReadoutSeconds;
             if (!overheadBound) BindOverhead();
             try
             {
-                int flares = flareEjector && flareAmmo != null ? Convert.ToInt32(flareAmmo.Invoke(flareEjector, null)) : 0;
-                if (refresh || flares != shownFlares) { ShowNumber(ledFlares, flares); shownFlares = flares; }
+                float full = Read(powerMaxField, powerSupply, 0f) + Read(powerExtraField, powerSupply, 0f);
+                PowerShown = full > 0f ? Mathf.Clamp01(Read(powerCharge, powerSupply, 0f) / full) : 0f;
+                var manager = cmManagerField?.GetValue(aircraft);
+                var active = manager != null && cmActive != null ? cmActive.Invoke(manager, null) as Component : null;
+                int mode = active && flareEjectorType != null && !flareEjectorType.IsInstanceOfType(active) ? 1 : 0;
+                if (refresh || mode != shownCmMode)
+                {
+                    ShowCountermeasureTitle(mode == 1);
+                    shownCmMode = mode; shownFlares = int.MinValue; shownPower = int.MinValue;
+                }
+                if (mode == 1)
+                {
+                    int percent = Mathf.RoundToInt(PowerShown * 100f);
+                    if (percent != shownPower) { ShowNumber(ledFlares, percent); shownPower = percent; }
+                }
+                else
+                {
+                    int flares = flareEjector && flareAmmo != null ? Convert.ToInt32(flareAmmo.Invoke(flareEjector, null)) : 0;
+                    if (flares != shownFlares) { ShowNumber(ledFlares, flares); shownFlares = flares; }
+                }
 
                 int on = 0, avail = 0;
                 var designator = laserGetter?.Invoke(aircraft, null) as Component;
@@ -4816,9 +4988,6 @@ namespace SuperBuccaneerS1A
                     else if (ledWeaponQty != null) foreach (var r in ledWeaponQty) SetLedCell(r, LedBlank, false);
                     shownQty = quantity;
                 }
-
-                float max = Read(powerMaxField, powerSupply, 0f);
-                PowerShown = max > 0f ? Mathf.Clamp01(Read(powerCharge, powerSupply, 0f) / max) : 0f;
             }
             catch (Exception e) { Debug.LogWarning("[Buccaneer] overhead displays: " + e.Message); overheadNext = Time.time + 5f; }
             if (powerNeedle)
@@ -4846,7 +5015,7 @@ namespace SuperBuccaneerS1A
             var ui = ReadRef(tcUiCam, targetCamC) as Camera;
             if (cam.targetTexture && cam.targetTexture != landingCamTexture) stockCamTexture = cam.targetTexture;
             var want = landingCamTexture;
-            if (cam.targetTexture != want) { cam.targetTexture = want; cam.ResetAspect(); }
+            if (cam.targetTexture != want) { GameCompat.EnsureDepth(want); cam.targetTexture = want; cam.ResetAspect(); }
             if (ui && ui.targetTexture != want) { ui.targetTexture = want; ui.ResetAspect(); }
             // 0.11.41: in target mode only; 0.11.42: both target modes (0 forward, 1 rear: TargetCam.Update moves the camera to
             // camMountRear, under our aft fuselage by the airbrake, when the target is over 135 deg off the nose), not landing (2)
@@ -4940,7 +5109,7 @@ namespace SuperBuccaneerS1A
         // FactionHQ.DeregisterRadar when shared, then TargetDetector.DisableTargetDetector (onDisabled, Destroy).
         // The TargetCam fails once the crew capsule hull reaches its Severe stage (TargetCamFailHP) or leaves: both tac-screen
         // camera windows are switched off through TargetCam.onCamToggle, the camera and its UI camera stop, the window texture is
-        // cleared, then the stock TargetCam_OnDetach runs (BSOD on the hidden donor targetscreen, Destroy). The same clean-up
+        // cleared, then the stock TargetCam_OnDetach runs (Destroy; since 1.3.3 the BSOD only when the capsule has left, see SpreadBlueScreen). The same clean-up
         // follows a stock TargetCam loss (its radome detached), which destroys the component but leaves its camera rendering.
         // The landing view is the same camera and goes with it; the laser designator and the bay camera are separate and stay.
         // 1.1.1 fix (pilot: "target cam stays on after unit destroyed ... or after nose fell off"): the stock TargetCam makes its
@@ -4958,7 +5127,7 @@ namespace SuperBuccaneerS1A
         int sensorTries;
         float sensorRetryAt;
         Component sensorRadar, sensorRadarPart, sensorCapsule, sensorTargetCam;
-        FieldInfo sensorHP, sensorDetached, sensorCamField, sensorUiCamField;
+        FieldInfo sensorHP, sensorCamField, sensorUiCamField;
         public bool RadarFailed => radarFailed;
         public bool TargetCamFailed => targetCamFailed;
 
@@ -5013,7 +5182,7 @@ namespace SuperBuccaneerS1A
                 if (!sensorTargetCam) sensorTargetCam = null;
             }
             var probe = sensorRadarPart ? sensorRadarPart : sensorCapsule;
-            if (probe && sensorHP == null) { sensorHP = Field(probe, "hitPoints"); sensorDetached = Field(probe, "detachedFromUnit"); }
+            if (probe && sensorHP == null) sensorHP = Field(probe, "hitPoints");
             bool bound = sensorRadar && sensorTargetCam && sensorCapsule;
             if (!bound && ++sensorTries < SensorBindTries) return;
             sensorsResolved = true;
@@ -5025,7 +5194,7 @@ namespace SuperBuccaneerS1A
         bool SectionGone(Component part)
         {
             if (!part) return true;
-            if (ReadFlag(sensorDetached, part)) return true;
+            if (PartDetached(part)) return true;
             int i = damageParts != null ? Array.IndexOf(damageParts, part) : -1;
             return i >= 0 && sectionLost != null && i < sectionLost.Length && sectionLost[i];
         }
@@ -5051,8 +5220,9 @@ namespace SuperBuccaneerS1A
                 }
                 if (!ReferenceEquals(sensorCapsule, null))
                 {
-                    if (SectionGone(sensorCapsule) || Read(sensorHP, sensorCapsule, 100f) <= TargetCamFailHP)
-                        FailTargetCam(sensorTargetCam, true);
+                    bool capsuleGone = SectionGone(sensorCapsule);
+                    if (capsuleGone || Read(sensorHP, sensorCapsule, 100f) <= TargetCamFailHP)
+                        FailTargetCam(sensorTargetCam, true, capsuleGone);
                 }
             }
         }
@@ -5078,7 +5248,22 @@ namespace SuperBuccaneerS1A
             }
         }
 
-        void FailTargetCam(Component tc, bool alive)
+        // 1.3.3 blue screen (pilot: "have the 3 screens turn blue with the same error text like stock planes do if the nose falls
+        // off"): game 0.35 TargetCam_OnDetach (nose or cockpit off) sets targetScreenRenderer.material = GameAssets.BSOD, which the
+        // editor points at our master screen; that fills slot 0 only, so every other slot takes the same material here. A
+        // capsule merely at its Severe stage (still attached) fails the camera without the blue screen.
+        void SpreadBlueScreen(Component tc)
+        {
+            // a TargetCam the stock path destroyed still holds its managed fields
+            var screen = !ReferenceEquals(tc, null) ? FieldOf(tc.GetType(), "targetScreenRenderer")?.GetValue(tc) as Renderer : null;
+            if (!screen) return;
+            var mats = screen.sharedMaterials;
+            if (mats.Length < 2 || !mats[0] || !mats[0].name.StartsWith("BSOD", StringComparison.Ordinal)) return;
+            for (int i = 1; i < mats.Length; i++) mats[i] = mats[0];
+            screen.sharedMaterials = mats;
+        }
+
+        void FailTargetCam(Component tc, bool alive, bool blueScreen = true)
         {
             targetCamFailed = true;
             // read before anything is destroyed; a destroyed TargetCam's managed fields still hold its cameras
@@ -5104,6 +5289,7 @@ namespace SuperBuccaneerS1A
                 if (alive)
                 {
                     ((Behaviour)tc).enabled = false;
+                    if (!blueScreen) FieldOf(t, "targetScreenRenderer")?.SetValue(tc, null);
                     var detach = MethodIn(t, "TargetCam_OnDetach", 1);
                     if (detach != null) detach.Invoke(tc, new[] { FieldOf(t, "attachedPart")?.GetValue(tc) });
                     else Destroy(tc);
@@ -5117,6 +5303,7 @@ namespace SuperBuccaneerS1A
             if (sensorCam) sensorCam.enabled = false;
             if (sensorUiCam) sensorUiCam.enabled = false;
             ClearRenderTexture(landingCamTexture); ClearRenderTexture(stockCamTexture);
+            if (blueScreen) SpreadBlueScreen(tc);
         }
 
         // ---------------------------------------------------------------- 0.11.24 bay camera, bay screen and radar altimeter
@@ -5197,14 +5384,14 @@ namespace SuperBuccaneerS1A
             var s = bayCamMount.lossyScale;
             go.transform.localPosition = Vector3.zero; go.transform.localRotation = bayCamLocalRotation;
             go.transform.localScale = new Vector3(1f / Mathf.Max(1e-6f, s.x), 1f / Mathf.Max(1e-6f, s.y), 1f / Mathf.Max(1e-6f, s.z));
+            GameCompat.EnsureDepth(bayCamTexture);   // Unity 6 render graph: a camera output needs a depth buffer
             bayCam.targetTexture = bayCamTexture; bayCam.fieldOfView = bayCamFov; bayCam.nearClipPlane = .05f;
             bayCam.farClipPlane = Mathf.Max(bayCam.farClipPlane, 8000f); bayCam.ResetAspect(); bayCam.enabled = false;
             BayCameraSetup.Configure(stock, bayCam);
             bayCamStockMask = bayCam.cullingMask;
             // nothing near the camera may be culled away: no occlusion culling, no per-layer cull distances (far plane only)
             bayCam.useOcclusionCulling = false;
-            bayCam.layerCullDistances = new float[32];
-            bayCam.layerCullSpherical = false;
+            bayCam.layerCullDistances = new float[32];   // (layerCullSpherical is built-in pipeline only; Unity 6 warns on it)
             return bayCam;
         }
 
@@ -5232,6 +5419,7 @@ namespace SuperBuccaneerS1A
         void UpdateBayScreen()
         {
             if (!bayScreenCleared) { bayScreenCleared = true; ClearBayTexture(); }
+            if (lastBootPhase != BootReady) { if (bayCamOn) SetBayCamera(false); return; }   // 0.35 boot: the bay screen stays dark
             float open = previewHeld ? 0f : BayOpenAmount;
             // 1.3.1: with the 57mm gun fitted the door stays open, but the bay camera stays off (pilot).
             if (open > 0f && BayCameraAllowed) bayCamUntil = Time.time + bayCamHold;
@@ -5249,7 +5437,7 @@ namespace SuperBuccaneerS1A
             if (want != bayCamOn) SetBayCamera(want);
             if (want) UpdateBayCamMask();
             if (want || !viewed || Time.time < bayScreenNext) return;
-            bayScreenNext = Time.time + .25f;
+            bayScreenNext = Time.time + StoresReadoutSeconds;
             try
             {
                 string name = ""; int left = 0; bool any = false;
