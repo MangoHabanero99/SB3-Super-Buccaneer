@@ -10,7 +10,6 @@ Changed
 Fixed
 - AI and distant SB-3s that lose a part or eject no longer fly off the map or flood the log with "too great a distance" errors
 - Wheel dust is now stock-sized and no longer spins with the wheels
-- Radar and targeting camera damage now also work on AI SB-3s spawned in the air
 - Engine sounds on game 0.35 are taken only from stock jets
 
 ## 1.3.3
