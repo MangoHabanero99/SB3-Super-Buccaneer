@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.3.4
+
+Requires Nuclear Option 0.35 and Blueprinter 2.2.0 or newer.
+
+Changed
+- The wings, tail and control surfaces now carry their own lift, like stock aircraft. Lift, stability, roll and yaw are unchanged; full back stick has a little more pitch authority, so the nose comes up at about 74 m/s light and 82 m/s with full fuel (was 80 and 94)
+
+Fixed
+- AI and distant SB-3s that lose a part or eject no longer fly off the map or flood the log with "too great a distance" errors
+- Wheel dust is now stock-sized and no longer spins with the wheels
+- Radar and targeting camera damage now also work on AI SB-3s spawned in the air
+- Engine sounds on game 0.35 are taken only from stock jets
+
 ## 1.3.3
 
 Requires Nuclear Option 0.35 and Blueprinter 2.2.0 or newer.

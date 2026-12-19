@@ -2034,6 +2034,13 @@ namespace SuperBuccaneerS1A
                 if (aeroType == null) throw new InvalidOperationException("AeroPart type not found");
                 var parts = GetComponentsInChildren(aeroType, true).Cast<Component>().ToArray();
                 if (!model) throw new InvalidOperationException("model reference missing");
+                // 2026-12-18 stock-style lift (SuperBuccaneerStockAero): the massed sections carry the lift and take their job
+                // dimensions from their own colliders (UnitPart.Awake), as stock parts do; none of the old massless parts is left.
+                if (!parts.Any(p => AeroSizeNames.Contains(p.name)))
+                {
+                    AeroDimensionsReady = true;
+                    return;
+                }
                 var renderers = model.GetComponentsInChildren<Renderer>(true);
                 var selected = new Component[AeroSizeNames.Length];
                 var geometry = new Bounds[AeroSizeNames.Length];
@@ -3726,6 +3733,15 @@ namespace SuperBuccaneerS1A
         [SerializeField] float elevatorBaseArea;
         Component[] highLiftDevices;
         FieldInfo hlDeployed, hlRetracted, hlFactor;
+        // 2026-12-18 stock-style lift (SuperBuccaneerStockAero): the fixed wing's lift sits on the wing sections, one base area
+        // each (share x wingAreaPerSide); empty means every blown wing part takes wingAreaPerSide (the old one-part wing).
+        [SerializeField] float[] blownWingBaseAreas;
+        public void ConfigureBlownWings(Component[] wings, float[] baseAreas)
+        {
+            blownWings = wings;
+            blownWingBaseAreas = baseAreas;
+        }
+
         public void ConfigureBlc(Transform tailNormal, Component[] elevators, float area)
         {
             blcTailNormal = tailNormal;
@@ -3771,8 +3787,13 @@ namespace SuperBuccaneerS1A
             float target = blcValve > 0f ? BlcTargetPressure() : 0f;
             blcPressure = deltaTime > 0f ? Mathf.MoveTowards(blcPressure, target, blcResponse * deltaTime) : target;
             blcBlowing = Mathf.Clamp01(flapAmount) * blcPressure * (blcValve > 0f ? 1f : 0f);
-            foreach (var wing in blownWings ?? Array.Empty<Component>())
-                if (wing) WriteFloat(aeroArea, wing, wingAreaPerSide * (1f + blcWingGain * blcBlowing));
+            for (int w = 0; w < (blownWings?.Length ?? 0); w++)
+            {
+                var wing = blownWings[w];
+                // 2026-12-18 stock-style lift: each wing's area is spread over its three sections, so each carries its own base.
+                float wingBase = blownWingBaseAreas != null && w < blownWingBaseAreas.Length ? blownWingBaseAreas[w] : wingAreaPerSide;
+                if (wing) WriteFloat(aeroArea, wing, wingBase * (1f + blcWingGain * blcBlowing));
+            }
             for (int i = 0; i < (jets?.Length ?? 0); i++) ApplyDryThrust(i);
             if (highLiftDevices == null)
             {
@@ -5152,8 +5173,13 @@ namespace SuperBuccaneerS1A
         {
             if (type == null) return null;
             var found = GetComponentInChildren(type, true);
-            if (found || damageParts == null) return found;
-            foreach (var part in damageParts)
+            if (found) return found;
+            foreach (var part in damageParts ?? Array.Empty<Component>())
+                if (part && (found = part.GetComponentInChildren(type, true))) return found;
+            // 2026-12-18: the radar and the TargetCam sit on the donor "nose" node under the crew capsule cockpit_F, a massed
+            // sub-part that is a body of its own in complex physics and is not a hit section; it is in massParts. Air-spawned
+            // AI SB-3s ("SB TEST DMG", 5 of 6) logged "target camera MISSING" without this.
+            foreach (var part in massParts ?? Array.Empty<Component>())
                 if (part && (found = part.GetComponentInChildren(type, true))) return found;
             return null;
         }

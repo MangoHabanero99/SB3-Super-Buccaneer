@@ -141,11 +141,16 @@ namespace SuperBuccaneerS1A
             foreach (var definition in list)
             {
                 var prefab = Get<GameObject>(definition, "unitPrefab");
-                var key = Get<string>(definition, "jsonKey") ?? "";
-                // mod aircraft (ours, the SB-10) were built for 0.34.6 and carry none of the 0.35 sources
-                if (!prefab || key.IndexOf("Buccaneer", StringComparison.OrdinalIgnoreCase) >= 0 || key.IndexOf("SB10", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                if (!prefab) continue;
                 var donor = prefab.GetComponent(aircraft.GetType());
-                if (!donor || FirstJet(donor) == null) continue;
+                var jet = donor ? FirstJet(donor) : null;
+                if (jet == null) continue;
+                // Donors are chosen by having the 0.35 sources, not by name: a prefab built for 0.34.6 (ours, the A-55B, anyone
+                // else's mod jet) has none of the aircraft's air-noise sources and none of the engine's spool / intake sources,
+                // so it drops out whoever made it. A stock 0.35 prefab needs only one of them: requiring both the turbine air and
+                // the spool source dropped the stock UFO, the only donor of one source (13 -> 12 built, 2026-12-18 log).
+                if (!System.Linq.Enumerable.Any(AircraftSources, n => Get<AudioSource>(donor, n)) &&
+                    !Get<AudioSource>(jet, "turbineSpoolAudio") && !Get<AudioSource>(jet, "turbineIntakeAudio")) continue;
                 if (Get<string>(definition, "code") == "T/A-30") donors.Insert(0, donor); else donors.Add(donor);
             }
             return donors;
