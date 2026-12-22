@@ -18,10 +18,14 @@ Cockpit and engines
 Weapons
 - The Pave Spike pod now reaches 20 km (was 15 km), the AGR-50's full range
 
+Balance
+- Slightly easier to see on radar: radar cross-section 0.8 (was 0.7)
+
 Fixed
 - Nose or landing gear breaking off on spawn at some airbases
 - Engines not starting if you spawned with the throttle already up
 - Missing bullet-hit sounds and 57mm cannon impacts
+- Plane drifting off its spot in the spawn menu
 - Camera error when restarting a mission
 
 ## 1.3.4

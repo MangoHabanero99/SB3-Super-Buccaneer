@@ -3569,7 +3569,7 @@ namespace SuperBuccaneerS1A
             if (!PreviewAligning) return false;
             previewSteps++; spawnHoldState = 2; FreezePreviewBodies();
             if (!CarryPreview()) RealignSpawnRoot();
-            else if (previewSteps == DeckGearSteps) HoldDeckGear();
+            else if (previewOnShip && previewSteps == DeckGearSteps) HoldDeckGear();
             return true;
         }
 
@@ -3577,15 +3577,22 @@ namespace SuperBuccaneerS1A
         // game gives its preview the deck's speed and lets it ride on its wheels; ours is held kinematic, so the ship sailed out from
         // under it. Awake (the preview is created on the deck point the menu just hit) keeps the pose of the root and of every part in
         // the frame of the moving body under it; the held preview is put on that pose each frame and physics step (SpawnRealign, before
-        // every other script), with its settling on top. No moving body below (an airbase): nothing changes.
+        // every other script), with its settling on top.
+        // On land the frame is the game's Datum.origin, which moves with the floating origin (pilot, 2026-12-21: on land, at every airbase,
+        // the plane "just slowly drifts away from main spot", the carrier immune): there the root used to be moved on from wherever it was
+        // each step, so anything that shifted it stayed. Its LandingGear keeps running there, since nothing moves under it.
         const int DeckLayers = 1 << 6 | 1 << 11;       // PhysicsLayers.Statics, Ships: what the menu's own ray hits
         const int DeckGearSteps = 3;
-        Rigidbody previewDeck; Vector3 deckPos; Quaternion deckRot; Transform[] deckParts; Vector3[] deckPartPos; Quaternion[] deckPartRot; bool deckGearHeld;
+        Transform previewDeck; bool previewOnShip; Vector3 deckPos; Quaternion deckRot; Transform[] deckParts; Vector3[] deckPartPos; Quaternion[] deckPartRot; bool deckGearHeld;
         void CaptureDeck()
         {
-            if (!Physics.Raycast(transform.position + Vector3.up, Vector3.down, out var below, 6f, DeckLayers, QueryTriggerInteraction.Ignore) || !below.rigidbody) return;
-            previewDeck = below.rigidbody; var frame = Quaternion.Inverse(previewDeck.rotation); var own = Quaternion.Inverse(transform.rotation);
-            deckPos = frame * (transform.position - previewDeck.position); deckRot = frame * transform.rotation;
+            if (!Physics.Raycast(transform.position + Vector3.up, Vector3.down, out var below, 6f, DeckLayers, QueryTriggerInteraction.Ignore)) return;
+            var ship = below.rigidbody; previewOnShip = ship;
+            previewDeck = ship ? ship.transform : aircraft ? aircraft.GetType().Assembly.GetType("Datum")?.GetProperty("origin", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(null, null) as Transform : null;
+            if (!previewDeck) return;
+            Vector3 at = ship ? ship.position : previewDeck.position; var turned = ship ? ship.rotation : previewDeck.rotation;       // the body's own pose: its transform lags it between physics steps
+            var frame = Quaternion.Inverse(turned); var own = Quaternion.Inverse(transform.rotation);
+            deckPos = frame * (transform.position - at); deckRot = frame * transform.rotation;
             deckParts = (damageParts ?? new Component[0]).Concat(massParts ?? new Component[0]).Concat(new[] { crewCapsule }).Where(p => p && p.transform != transform)
                 .Select(p => p.transform).Distinct().OrderBy(TransformDepth).ToArray();      // a parent before its children
             deckPartPos = deckParts.Select(p => own * (p.position - transform.position)).ToArray(); deckPartRot = deckParts.Select(p => own * p.rotation).ToArray();
@@ -3593,7 +3600,7 @@ namespace SuperBuccaneerS1A
         internal bool CarryPreview()
         {
             if (!previewHeld || !previewDeck) return false;
-            var deck = previewDeck.transform; var rotation = deck.rotation * deckRot; var position = deck.position + deck.rotation * deckPos;
+            var deck = previewDeck; var rotation = deck.rotation * deckRot; var position = deck.position + deck.rotation * deckPos;
             Still(transform); transform.SetPositionAndRotation(position, rotation);
             transform.position -= transform.up * previewSink;
             transform.RotateAround(transform.TransformPoint(new Vector3(0f, 0f, previewPivotZ)), transform.right, previewPitch);
