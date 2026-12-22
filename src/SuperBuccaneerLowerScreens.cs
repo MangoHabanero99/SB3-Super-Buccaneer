@@ -136,20 +136,20 @@ namespace SuperBuccaneerS1A
             for (int i = 0; i < bars.Count; i++)
             {
                 var b = bars[i]; b.y = BarTop + i * BarPitch; float y0 = b.y - BarHeight / 2f, y1 = b.y + BarHeight / 2f;
-                p.Text(c, b.label, 8f, b.y - 4f, BarLeft - 12f, 8f, 0, ScreenPage.Label, b.label, 7f);
-                b.text = p.Text(c, b.label + " value", BarRight + 4f, b.y - 4f, p.W - 8f - BarRight - 4f, 8f, 2, ScreenPage.Bright, "--", 7f);
+                p.Text(c, b.label, 8f, b.y - 4f, BarLeft - 12f, 8f, 0, ScreenPage.Label, b.label, 8.4f);
+                b.text = p.Text(c, b.label + " value", BarRight + 4f, b.y - 4f, p.W - 8f - BarRight - 4f, 8f, 2, ScreenPage.Bright, "--", 8.6f);
                 ScreenPage.Frame(ends, BarLeft, y0, BarRight, y1, .4f);
                 if (b.negative != null) { float m = (BarLeft + BarRight) / 2f; ends.Add(new Vector4(m - .25f, y0 - 1.2f, m + .25f, y1 + 1.2f)); }
             }
-            float gy = BarTop + bars.Count * BarPitch - 1f, gh = 16.5f, x = BarLeft, gw = (p.W - 8f - x - 8f) / 3f;
-            p.Text(c, "gear", 8f, gy + gh / 2f - 4f, 40f, 8f, 0, ScreenPage.Label, "GEAR", 7f);
+            float gy = BarTop + bars.Count * BarPitch - 1f, gh = 20f, x = BarLeft, gw = (p.W - 8f - x - 8f) / 3f;
+            p.Text(c, "gear", 8f, gy + gh / 2f - 4f, 40f, 8f, 0, ScreenPage.Label, "GEAR", 8.4f);
             legText = new ScreenPage.Line[3]; legBox = new ScreenPage.Paint[3];
             for (int i = 0; i < 3; i++)
             {
                 float gx = x + i * (gw + 4f); var box = new List<Vector4>(); ScreenPage.Frame(box, gx, gy, gx + gw, gy + gh, .6f);
                 legBox[i] = p.Quads(c, "gear " + Legs[i].name, box, -.4f, ScreenPage.Dim);
-                p.Text(c, "gear name " + Legs[i].name, gx + 1f, gy + 1.4f, gw - 2f, 5.6f, 1, ScreenPage.Label, Legs[i].name, 5f);
-                legText[i] = p.Text(c, "gear state " + Legs[i].name, gx + 1f, gy + 7.4f, gw - 2f, 6.6f, 1, ScreenPage.Bright, "", 6f);
+                p.Text(c, "gear name " + Legs[i].name, gx + 1f, gy + 1.4f, gw - 2f, 7f, 1, ScreenPage.Label, Legs[i].name, 6.4f);
+                legText[i] = p.Text(c, "gear state " + Legs[i].name, gx + 1f, gy + 9.6f, gw - 2f, 8.6f, 1, ScreenPage.Bright, "", 7.8f);
             }
             p.Quads(c, "rule", rules, -.4f, ScreenPage.Label); p.Quads(c, "bars", ends, -.4f, ScreenPage.Dim);
             barFill = new ScreenPage.Strokes(p, c, "fills", bars.Count, -.25f, ScreenPage.Label); barMark = new ScreenPage.Strokes(p, c, "marks", bars.Count, -.6f, ScreenPage.Bright);
@@ -202,15 +202,15 @@ namespace SuperBuccaneerS1A
             foreach (float b in BankTicks) rim.Add(On(cx, R + 1f, b), On(cx, R + (b % 30f == 0f ? 5f : 3.2f), b), .8f);
             rim.End();
             ladder = new ScreenPage.Strokes(p, c, "ladder", 300, -.45f, ScreenPage.Bright); amber = new ScreenPage.Strokes(p, c, "markers", 16, -.9f, ScreenPage.Amber);
-            tapeText = new ScreenPage.Line[5]; for (int i = 0; i < tapeText.Length; i++) tapeText[i] = p.Label2(c, "tape number " + i, 9f, 5.2f, ScreenPage.Label, -.6f, 2);
+            tapeText = new ScreenPage.Line[5]; for (int i = 0; i < tapeText.Length; i++) tapeText[i] = p.Label2(c, "tape number " + i, 9f, 6.4f, ScreenPage.Label, -.6f, 2);
             const float side = 40f; float rx = p.W - 7f - side;
             ScreenPage.Line Field(string label, float x, float y, float size, int align)
             {
-                p.Text(c, label, x, y, side, 5.6f, align, ScreenPage.Label, label, 5.2f, -.8f); return p.Text(c, label + " value", x, y + 6.4f, side, size + 1f, align, ScreenPage.Bright, "--", size, -.8f);
+                p.Text(c, label, x, y, side, 6.6f, align, ScreenPage.Label, label, 6.4f, -.8f); return p.Text(c, label + " value", x, y + 7.6f, side, size + 1f, align, ScreenPage.Bright, "--", size, -.8f);
             }
-            speedLine = Field("SPEED", 7f, 26f, 8f, 0); machLine = Field("MACH", 7f, 130f, 7f, 0); alphaLine = Field("ALPHA", 7f, 150f, 7f, 0);
-            altLine = Field("RADAR ALT", rx, 26f, 8f, 2); climbLine = Field("VERT SPD", rx, 130f, 7f, 2); bankLine = Field("BANK", rx, 150f, 7f, 2);
-            headingLine = p.Text(c, "heading", cx - 11f, 20.5f, 22f, 8f, 1, ScreenPage.Bright, "000\u00b0", 7f, -1f, 4);
+            speedLine = Field("SPEED", 7f, 26f, 9.6f, 0); machLine = Field("MACH", 7f, 129f, 8.8f, 0); alphaLine = Field("ALPHA", 7f, 150f, 8.8f, 0);
+            altLine = Field("RADAR ALT", rx, 26f, 9.6f, 2); climbLine = Field("VERT SPD", rx, 129f, 8.8f, 2); bankLine = Field("BANK", rx, 150f, 8.8f, 2);
+            headingLine = p.Text(c, "heading", cx - 11f, 20.5f, 22f, 8f, 1, ScreenPage.Bright, "000\u00b0", 8.2f, -1f, 4);
         }
         Vector2 On(float cx, float r, float deg) { float a = deg * Mathf.Deg2Rad; return new Vector2(cx + r * Mathf.Sin(a), Cy - r * Mathf.Cos(a)); }   // clockwise from the top
         static void Place(ScreenPage page, ScreenPage.Line l, Vector2 at, float turn, bool on)

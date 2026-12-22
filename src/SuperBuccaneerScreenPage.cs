@@ -270,7 +270,7 @@ namespace SuperBuccaneerS1A
     // One idle screen's start-up, following the game's own boot (Systems.BootSeconds). Step returns true while it owns the screen.
     sealed class BootTerminal
     {
-        const float FadeSeconds = 2.4f, LettersPerSecond = 260f, LineSize = 4.6f, LinePitch = 6.6f, Margin = 8f, PopSeconds = .5f;
+        const float FadeSeconds = 2.4f, LettersPerSecond = 260f, LineSize = 5.4f, LinePitch = 7.4f, Margin = 8f, PopSeconds = .5f;
         readonly ScreenPage page; readonly Transform group; readonly ScreenPage.Line[] rows; readonly string[] script; readonly float delay; readonly int seed;
         bool booted; float popAt = -1f; int shownLetters = -1;
 

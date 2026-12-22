@@ -16,7 +16,7 @@ The release is a single BepInEx plugin, `SuperBuccaneer.Runtime.dll`, published 
 | `NozzleFlaps`: the variable engine nozzle | [`src/SuperBuccaneerNozzleFlaps.cs`](src/SuperBuccaneerNozzleFlaps.cs) |
 | `HookAssist`: lowers the tail hook and keeps the cable from slamming the nose down | [`src/SuperBuccaneerHookAssist.cs`](src/SuperBuccaneerHookAssist.cs) |
 | `AiLow`: the AI's low flight. `AiLowLaw` picks the height, `TfrLaw` and `TfrCore` hold it, `AiLowPatch` is the mod's one Harmony patch: a prefix on `ControlsFilter.Filter` that acts only for an SB-3 flown by the AI | [`src/SuperBuccaneerAiLow.cs`](src/SuperBuccaneerAiLow.cs), [`AiLowLaw`](src/SuperBuccaneerAiLowLaw.cs), [`TfrLaw`](src/SuperBuccaneerTfrLaw.cs), [`TfrCore`](src/SuperBuccaneerTfrCore.cs), [`AiLowPatch`](src/SuperBuccaneerAiLowPatch.cs) |
-| `SharedSupply`: one pool of airframes for the SB-3 and the A-19 (host only) | [`src/SuperBuccaneerSharedSupply.cs`](src/SuperBuccaneerSharedSupply.cs) |
+| `SharedSupply`: one pool of airframes for the SB-3 and the A-19 (host only, can be turned off in the config) | [`src/SuperBuccaneerSharedSupply.cs`](src/SuperBuccaneerSharedSupply.cs) |
 | `SpawnRealign`: puts the airframe back in place on a spawn's first physics steps | [`src/SuperBuccaneerSpawnRealign.cs`](src/SuperBuccaneerSpawnRealign.cs) |
 | `GameCompat`: game 0.35 compatibility | [`src/SuperBuccaneerCompat.cs`](src/SuperBuccaneerCompat.cs) |
 | `SuperBuccaneerS1A.Plugin`: the BepInEx plugin (`superbuccaneer.sb3`) | [`src/SuperBuccaneerPlugin.cs`](src/SuperBuccaneerPlugin.cs) |

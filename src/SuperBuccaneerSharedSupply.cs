@@ -17,6 +17,10 @@ namespace SuperBuccaneerS1A
         const string Ours = "SuperBuccaneerS1A_Local", Partner = "CAS1";      // the A-19 Brawler
         const BindingFlags Any = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
 
+        // the player's choice (Plugin's config). A faction keeps the one it began its mission with: joining two stocks that have moved apart
+        // would add them up.
+        internal static bool Enabled = true; static readonly HashSet<UnityEngine.Object> apart = new HashSet<UnityEngine.Object>();
+
         static MethodInfo allHqs, get, modify, add; static PropertyInfo encyclopedia, isServer; static FieldInfo aircraftList;
         static UnityEngine.Object ours, partner; static readonly Dictionary<UnityEngine.Object, int> pools = new Dictionary<UnityEngine.Object, int>(); static readonly List<UnityEngine.Object> gone = new List<UnityEngine.Object>();
         static readonly HashSet<UnityEngine.Object> unsettled = new HashSet<UnityEngine.Object>();      // the game threw while the two counts were being set
@@ -63,6 +67,7 @@ namespace SuperBuccaneerS1A
             {
                 if (!(each is UnityEngine.Object hq) || !hq || !(isServer.GetValue(each, null) is bool server) || !server) continue;
                 if (!Definitions()) return;
+                if (apart.Contains(hq)) continue; if (!Enabled && !pools.ContainsKey(hq)) { apart.Add(hq); continue; }
                 if (unsettled.Contains(hq) && pools.TryGetValue(hq, out int half)) Settle(each, half);      // finish that first, or the half done change counts twice
                 unsettled.Remove(hq); int a = Count(each, partner), b = Count(each, ours); bool known = pools.TryGetValue(hq, out int last); if (known && a == last && b == last) continue;
                 int pool = Pool(known, last, a, b); pools[hq] = pool; unsettled.Add(hq);
@@ -71,7 +76,7 @@ namespace SuperBuccaneerS1A
                 a = Count(each, partner); b = Count(each, ours); pool = Mathf.Min(pool, Mathf.Min(a, b));
                 pools[hq] = pool; Settle(each, pool); unsettled.Remove(hq);
             }
-            gone.Clear(); foreach (var k in pools.Keys) if (!k) gone.Add(k); foreach (var k in gone) { pools.Remove(k); unsettled.Remove(k); }
+            apart.RemoveWhere(k => !k); gone.Clear(); foreach (var k in pools.Keys) if (!k) gone.Add(k); foreach (var k in gone) { pools.Remove(k); unsettled.Remove(k); }
         }
     }
 }

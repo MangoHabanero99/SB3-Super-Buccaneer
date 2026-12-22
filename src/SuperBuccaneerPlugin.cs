@@ -17,8 +17,14 @@ namespace SuperBuccaneerS1A
     {
         public const string Guid = "superbuccaneer.sb3";   // pilot, 2026-11-29
 
+        // pilot, 2026-12-21: "Allow config toggle on/off on sharing pool with A-19 factory planes"
+        BepInEx.Configuration.ConfigEntry<bool> shareStock;
+
         void Awake()
         {
+            shareStock = Config.Bind("Aircraft stock", "Share stock with the A-19", true,
+                "On: the SB-3 and the A-19 Brawler draw on one pool of airframes, so missions and factories that supply A-19s supply SB-3s too. " +
+                "Off: the SB-3 has only the stock a mission gives it, often none. The host's setting counts; a change takes effect with the next mission.");
             bool found = typeof(Plugin).Assembly.GetManifestResourceInfo(ReleaseInfo.Package) != null;
             if (found) Logger.LogInfo($"Super Buccaneer S.1A {ReleaseInfo.Version}: runtime loaded, package {ReleaseInfo.Package} embedded.");
             else Logger.LogError($"Super Buccaneer S.1A {ReleaseInfo.Version}: embedded package {ReleaseInfo.Package} is missing.");
@@ -38,6 +44,7 @@ namespace SuperBuccaneerS1A
             if (!supplyFailed && UnityEngine.Time.unscaledTime >= nextSupply)
             {
                 nextSupply = UnityEngine.Time.unscaledTime + SharedSupply.Every;
+                SharedSupply.Enabled = shareStock.Value;
                 try { SharedSupply.Step(); supplyErrors = 0; }
                 catch (System.Exception e) when (++supplyErrors < 5) { nextSupply = UnityEngine.Time.unscaledTime + 5f; }     // a mission closing under it: tried again
                 catch (System.Exception e) { supplyFailed = true; Logger.LogWarning("Super Buccaneer shared A-19 stock stopped: " + (e.InnerException ?? e).Message); }

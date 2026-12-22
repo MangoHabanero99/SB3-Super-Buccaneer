@@ -3,11 +3,11 @@
 // right of the screen"). A page over the glass in the telemetry screen's green on black (SuperBuccaneerScreenPage.cs), 610 x 220 mm:
 //   left     the game's own radar picture (cone, sweep and contacts stay the game's); its frame, rings, ranges and keys are drawn here
 //   middle   clock, fuel and throttle bars (amber line: reheat), heat gauge, mass, thrust to weight
-//   right    STORES: the aircraft in plan in its damage sections (SuperBuccaneerPlanSections.cs, coloured by hit points at the skin
+//   right, below the engines    STORES: the aircraft in plan in its damage sections (SuperBuccaneerPlanSections.cs, coloured by hit points at the skin
 //            stages: dim green, amber, red; only an outline once a section is gone), with a numbered square a station (green loaded, amber used up, dim nothing), and a box a
 //            station: number and name over its store and rounds; the outer left and right pylons load separately, so each has its own,
 //            side by side in one row
-//   bottom   ENGINE L | ENGINE R side by side: thrust, RPM, state
+//   right, at the top    ENGINE L | ENGINE R side by side: thrust, RPM, state (pilot, 2026-12-21: "move engine info to the top actually and the stores below it")
 // While a camera picture is on (the game draws it over the left and middle) those two parts hide; under the game's blue screen the
 // whole page hides. Values come from the game's own panels, which stay on the tac screen, invisible: StatusGauges, EngineTelemetry.
 // Drawn only while the pilot looks from this cockpit. Serialized fields: Unity objects and Unity structs.
@@ -50,7 +50,7 @@ namespace SuperBuccaneerS1A
         readonly List<Station> stations = new List<Station>(); int[] stationOf = new int[0];
 
         ScreenPage page; BootTerminal boot; Transform radarPart, midPart; bool built, failed, found, blue; float nextText, nextStores, nextFind, firstFind = -1f;
-        ScreenPage.Strokes levels, heatArc; GameObject reheatZone, milWord; readonly ScreenPage.Strokes[] engineArc = new ScreenPage.Strokes[2]; readonly ScreenPage.Paint[] engineBox = new ScreenPage.Paint[2];
+        ScreenPage.Strokes levels, burn, heatArc; GameObject milWord; readonly ScreenPage.Strokes[] engineArc = new ScreenPage.Strokes[2]; readonly ScreenPage.Paint[] engineBox = new ScreenPage.Paint[2];
         ScreenPage.Paint[] marks;
         ScreenPage.Line clockText, fuelText, throttleText, heatText, massText, twrText; readonly ScreenPage.Line[] thrustText = new ScreenPage.Line[2], rpmText = new ScreenPage.Line[2], stateText = new ScreenPage.Line[2];
 
@@ -214,7 +214,7 @@ namespace SuperBuccaneerS1A
             float kx = 8f, kw = centre.x - half.x - 6f - kx;
             for (int i = 0; i < Keys.Length; i++)
             {
-                float y = 5f + i * 20f; ScreenPage.Frame(frame, kx, y, kx + kw, y + 13f, .5f); p.Text(radarPart, "key " + Keys[i], kx + 1f, y + 2.5f, kw - 2f, 8f, 1, ScreenPage.Label, Keys[i], 6f);
+                float y = 5f + i * 20f; ScreenPage.Frame(frame, kx, y, kx + kw, y + 13f, .5f); p.Text(radarPart, "key " + Keys[i], kx + 1f, y + 2.5f, kw - 2f, 8f, 1, ScreenPage.Label, Keys[i], 7.6f);
             }
             p.Quads(radarPart, "frame", frame, -.4f, ScreenPage.Label);
             var rings = new ScreenPage.Strokes(p, radarPart, "rings", 4 * 72 + 8, -.2f, ScreenPage.Dim); var numbers = new ScreenPage.Strokes(p, radarPart, "ranges", 64, -.3f, ScreenPage.Label); rings.Begin(); numbers.Begin();
@@ -227,33 +227,33 @@ namespace SuperBuccaneerS1A
                     var from = On(a * 5f); var to = On(a * 5f + 5.1f); if (from.y > top && to.y > top && from.y < bottom && to.y < bottom) rings.Add(from, to, .35f);
                 }
                 var at = centre + new Vector2(-ring.x, -ring.y) * (r * .7071f) + new Vector2(-4.2f, -3.2f);
-                ScreenPage.Digit(numbers, r, at - new Vector2(1.7f, 0), Vector2.right, Vector2.down, 1f, .5f); ScreenPage.Digit(numbers, 0, at + new Vector2(1.7f, 0), Vector2.right, Vector2.down, 1f, .5f);
+                ScreenPage.Digit(numbers, r, at - new Vector2(2.2f, 0), Vector2.right, Vector2.down, 1.3f, .6f); ScreenPage.Digit(numbers, 0, at + new Vector2(2.2f, 0), Vector2.right, Vector2.down, 1.3f, .6f);
             }
             rings.Add(new Vector2(centre.x - half.x + 1f, centre.y), new Vector2(centre.x + half.x - 1f, centre.y), .3f); rings.Add(new Vector2(centre.x, top), new Vector2(centre.x, bottom), .3f);
             rings.End(); numbers.End();
         }
 
-        const float BarTop = 27f, BarBottom = 107f, BarWidth = 15f, FuelX = 295f, ThrottleX = 345f, ReheatFrom = .9f, MilFrom = .88f, Detent = .002f;
+        const float BarTop = 27f, BarBottom = 107f, BarWidth = 15f, FuelX = 295f, ThrottleX = 345f, ReheatFrom = .9f, MilFrom = .882f, Detent = .002f;
         static readonly Vector2 HeatAt = new Vector2((MidLeft + MidRight) / 2f, 148f); const float HeatRadius = 20f, HeatFull = 12f;
         void BuildLevels()
         {
             var p = page; var g = midPart; float l = MidLeft + 5f, r = MidRight - 5f, mid = (l + r) / 2f;
-            clockText = p.Text(g, "clock", l, 3f, r - l, 8f, 1, ScreenPage.Label, clock, 6.6f);
+            clockText = p.Text(g, "clock", l, 2.5f, r - l, 9f, 1, ScreenPage.Label, clock, 8.4f);
             var line = new List<Vector4>();
             foreach (var (name, x) in new[] { ("FUEL", FuelX), ("THROTTLE", ThrottleX) })
             {
-                p.Text(g, name, x - 24f, 16.5f, 48f, 7f, 1, ScreenPage.Label, name, 5.6f); ScreenPage.Frame(line, x - BarWidth / 2f, BarTop, x + BarWidth / 2f, BarBottom, .5f);
-                for (int i = 0; i <= 10; i++) { float y = Mathf.Lerp(BarBottom, BarTop, i / 10f), t = i % 5 == 0 ? 4f : 2.2f; line.Add(new Vector4(x - BarWidth / 2f - 1.5f - t, y - .25f, x - BarWidth / 2f - 1.5f, y + .25f)); }
+                p.Text(g, name, x - 24f, 15.5f, 48f, 9f, 1, ScreenPage.Label, name, 7.2f); ScreenPage.Frame(line, x - BarWidth / 2f, BarTop, x + BarWidth / 2f, BarBottom, .5f);
+                for (int i = 0; i <= 10; i++) { float y = Mathf.Lerp(BarBottom, name == "THROTTLE" ? Mathf.Lerp(BarBottom, BarTop, ReheatFrom) : BarTop, i / 10f) /* 100 % dry sits on the amber line */, t = i % 5 == 0 ? 4f : 2.2f; line.Add(new Vector4(x - BarWidth / 2f - 1.5f - t, y - .25f, x - BarWidth / 2f - 1.5f, y + .25f)); }
             }
-            fuelText = p.Text(g, "fuel value", FuelX - 20f, 109f, 40f, 7.5f, 1, ScreenPage.Bright, "--", 6.4f); throttleText = p.Text(g, "throttle value", ThrottleX - 20f, 109f, 40f, 7.5f, 1, ScreenPage.Bright, "--", 6.4f);
+            fuelText = p.Text(g, "fuel value", FuelX - 24f, 109f, 48f, 10f, 1, ScreenPage.Bright, "--", 9f); throttleText = p.Text(g, "throttle value", ThrottleX - 24f, 109f, 48f, 10f, 1, ScreenPage.Bright, "--", 9f);
             for (int i = 0; i < 2; i++) ScreenPage.Frame(line, l, 184f + i * 16f, r, 198f + i * 16f, .5f);
-            p.Text(g, "mass", l + 4f, 187f, 30f, 8f, 0, ScreenPage.Label, "MASS", 6.2f); massText = p.Text(g, "mass value", mid - 16f, 187f, r - 4f - mid + 16f, 8f, 2, ScreenPage.Bright, mass, 6.8f);
-            p.Text(g, "twr", l + 4f, 203f, 30f, 8f, 0, ScreenPage.Label, "TWR", 6.2f); twrText = p.Text(g, "twr value", mid - 16f, 203f, r - 4f - mid + 16f, 8f, 2, ScreenPage.Bright, twr, 6.8f);
+            p.Text(g, "mass", l + 4f, 187f, 30f, 8f, 0, ScreenPage.Label, "MASS", 8f); massText = p.Text(g, "mass value", mid - 16f, 187f, r - 4f - mid + 16f, 8f, 2, ScreenPage.Bright, mass, 9f);
+            p.Text(g, "twr", l + 4f, 203f, 30f, 8f, 0, ScreenPage.Label, "TWR", 8f); twrText = p.Text(g, "twr value", mid - 16f, 203f, r - 4f - mid + 16f, 8f, 2, ScreenPage.Bright, twr, 9f);
             p.Quads(g, "lines", line, -.4f, ScreenPage.Dim);
             float ab = Mathf.Lerp(BarBottom, BarTop, ReheatFrom); p.Quads(g, "reheat mark", new List<Vector4> { new Vector4(ThrottleX - BarWidth / 2f - 5.5f, ab - .4f, ThrottleX + BarWidth / 2f + 3f, ab + .4f) }, -.8f, ScreenPage.Amber);
             levels = new ScreenPage.Strokes(p, g, "levels", 2, -.25f, ScreenPage.Label);
-            // pilot, 2026-12-21: "have the throttle turn the area above the yellow line red and say AB when you push to afterburner"
-            var zone = p.Quads(g, "reheat zone", new List<Vector4> { new Vector4(ThrottleX - BarWidth / 2f + 1.2f, BarTop + 1f, ThrottleX + BarWidth / 2f - 1.2f, ab) }, -.3f, ScreenPage.Red);
+            // pilot, 2026-12-22: "Change the AB throttle to how it works in the A-55B rn": no AB in the zone over the line, it fills red from 0 to 100 % reheat
+            burn = new ScreenPage.Strokes(p, g, "reheat level", 1, -.3f, ScreenPage.Red);
             float ly = (BarTop + 1f + ab) / 2f;
             GameObject Word(Transform under, string name, Color colour, float wide, float width, params (Vector4[] shape, float x)[] shapes)
             {
@@ -261,18 +261,15 @@ namespace SuperBuccaneerS1A
                 foreach (var (shape, x) in shapes) foreach (var b in shape) word.Add(new Vector2(ThrottleX + x + b.x * wide, ly + b.y * 1.2f), new Vector2(ThrottleX + x + b.z * wide, ly + b.w * 1.2f), width);
                 word.End(); return word.paint.r.gameObject;
             }
-            Word(zone.r.transform, "AB", Color.black, 1.5f, 1f, (LetterA, -2.7f), (LetterB, 2.7f)); reheatZone = zone.r.gameObject; reheatZone.SetActive(false);
             // "throttle should say MIL when we hit MIL": full dry power, up to the line where reheat lights
             milWord = Word(g, "MIL", ScreenPage.Amber, 1.35f, .9f, (LetterM, -3.5f), (LetterI, 0f), (LetterL, 3.3f)); milWord.SetActive(false);
             var dial = new ScreenPage.Strokes(p, g, "heat dial", 60, -.4f, ScreenPage.Dim); dial.Begin(); Dial(dial, HeatAt, HeatRadius); dial.End();
             heatArc = new ScreenPage.Strokes(p, g, "heat arc", 48, -.5f, ScreenPage.Bright);
-            heatText = p.Text(g, "heat value", HeatAt.x - 13f, HeatAt.y - 5f, 26f, 8f, 1, ScreenPage.Bright, "--", 7.4f, -.3f); p.Text(g, "heat", HeatAt.x - 14f, HeatAt.y + 14f, 28f, 7f, 1, ScreenPage.Label, "HEAT", 5.6f, -.3f);
+            heatText = p.Text(g, "heat value", HeatAt.x - 13f, HeatAt.y - 5f, 26f, 10f, 1, ScreenPage.Bright, "--", 9.4f, -.3f); p.Text(g, "heat", HeatAt.x - 14f, HeatAt.y + 14f, 28f, 7f, 1, ScreenPage.Label, "HEAT", 7.4f, -.3f);
         }
 
         // stroke letters for the reheat zone (x -1..1, y -2 top .. 2 bottom)
         static readonly Vector4[] LetterM = { new Vector4(-1, 2, -1, -2), new Vector4(-1, -2, 0, .2f), new Vector4(0, .2f, 1, -2), new Vector4(1, -2, 1, 2) }, LetterI = { new Vector4(0, -2, 0, 2) }, LetterL = { new Vector4(-1, -2, -1, 2), new Vector4(-1, 2, 1, 2) };
-        static readonly Vector4[] LetterA = { new Vector4(-1, 2, -1, -1), new Vector4(-1, -1, -.4f, -2), new Vector4(-.4f, -2, .4f, -2), new Vector4(.4f, -2, 1, -1), new Vector4(1, -1, 1, 2), new Vector4(-1, .4f, 1, .4f) };
-        static readonly Vector4[] LetterB = { new Vector4(-1, -2, -1, 2), new Vector4(-1, -2, .5f, -2), new Vector4(.5f, -2, 1, -1.4f), new Vector4(1, -1.4f, 1, -.6f), new Vector4(1, -.6f, .5f, 0), new Vector4(-1, 0, .5f, 0), new Vector4(.5f, 0, 1, .6f), new Vector4(1, .6f, 1, 1.4f), new Vector4(1, 1.4f, .5f, 2), new Vector4(.5f, 2, -1, 2) };
 
         // a 270 degree dial, open at the bottom: its scale, and the part up to `share` with a pointer
         static Vector2 OnDial(Vector2 c, float r, float share) { float a = (-135f + 270f * share) * Mathf.Deg2Rad; return c + new Vector2(Mathf.Sin(a), -Mathf.Cos(a)) * r; }
@@ -288,12 +285,12 @@ namespace SuperBuccaneerS1A
             s.Add(OnDial(c, r - (r < 15f ? 4.2f : 6.5f), share), OnDial(c, r + 1.2f, share), 1f);
         }
 
-        const float StoresTop = 19f, StoresBottom = 161f, PlanScale = 7.25f, PlanX = RightLeft + 57f, PlanY = 20f, CellLeft = RightLeft + 118f, MarkSize = 7f;
+        const float StoresDown = 53f, StoresTop = StoresDown + 19f, StoresBottom = StoresDown + 161f, PlanScale = 7.25f, PlanX = RightLeft + 57f, PlanY = StoresDown + 20f, CellLeft = RightLeft + 118f, MarkSize = 7f;
         static Vector2 OnPlan(float x, float y) => new Vector2(PlanX - x * PlanScale, PlanY + (y + 10.47f) * PlanScale);
         void BuildStores()
         {
             var p = page; var c = p.content; float right = p.W - 5f;
-            p.Text(c, "stores", RightLeft, 3.5f, 90f, 9f, 0, ScreenPage.Bright, "STORES", 8f); p.Quads(c, "stores rule", new List<Vector4> { new Vector4(RightLeft, 14.6f, right, 15.1f) }, -.4f, ScreenPage.Label);
+            p.Text(c, "stores", RightLeft, StoresDown + 3.5f, 90f, 9f, 0, ScreenPage.Bright, "STORES", 9.2f); p.Quads(c, "stores rule", new List<Vector4> { new Vector4(RightLeft, StoresDown + 14.6f, right, StoresDown + 15.1f) }, -.4f, ScreenPage.Label);
             var all = PlanSection.All; sections = new ScreenPage.Paint[all.Length]; sectionAt = new int[all.Length];
             void Lines(string name, float[] xy, float width, float z, Color colour)
             {
@@ -318,9 +315,9 @@ namespace SuperBuccaneerS1A
             {
                 var s = stations[i]; if (!s.beside) row++; bool half = s.beside || (i + 1 < stations.Count && stations[i + 1].beside); float middle = (CellLeft + right) / 2f;
                 float y = StoresTop + row * pitch, x0 = s.beside ? middle + 1f : CellLeft, x1 = half && !s.beside ? middle - 1f : right; var box = new List<Vector4>(); ScreenPage.Frame(box, x0, y, x1, y + h, .5f);
-                s.box = p.Quads(c, "station box " + i, box, -.4f, ScreenPage.Dim); float k = h / 24f;
-                s.title = p.Text(c, "station " + i, x0 + 4f, y + 2.4f * k, x1 - x0 - 8f, 7f * k, 0, ScreenPage.Label, (i + 1) + "  " + s.name.ToUpperInvariant(), 5.4f * k, -.3f, 34);
-                s.load = p.Text(c, "store " + i, x0 + 4f, y + 11.4f * k, x1 - x0 - 8f, 10f * k, 0, ScreenPage.Bright, "EMPTY", 7.6f * k, -.3f, 40);
+                s.box = p.Quads(c, "station box " + i, box, -.4f, ScreenPage.Dim); float k = h / 24f, gap = half ? 2.2f : 4f;
+                s.title = p.Text(c, "station " + i, x0 + gap, y + 2.4f * k, x1 - x0 - 2f * gap, 7f * k, 0, ScreenPage.Label, (i + 1) + (half ? " " : "  ") + s.name.ToUpperInvariant(), 6.4f * k, -.3f, 34);
+                s.load = p.Text(c, "store " + i, x0 + gap, y + 11.4f * k, x1 - x0 - 2f * gap, 10f * k, 0, ScreenPage.Bright, "EMPTY", 9f * k, -.3f, 40);
             }
         }
         // the damage picture, at the stages the skins change (Systems.LightSkinHP ...)
@@ -348,22 +345,25 @@ namespace SuperBuccaneerS1A
             }
         }
 
-        const float EngineTop = 166f, EngineRadius = 12.5f;
+        const float EngineTop = 5f, EngineHeight = 49f, EngineRadius = 12f;
         float EngineWidth => (page.W - 5f - RightLeft - 5f) / 2f;
-        Vector2 EngineDial(int e, int dial) => new Vector2(RightLeft + e * (EngineWidth + 5f) + EngineWidth * (dial == 0 ? .27f : .73f), EngineTop + 28.5f);
+        // as on the stock panel: the reading at the top left of its dial, the name under it, at the stock size (19 canvas px = 11 mm; pilot, 2026-12-21:
+        // "still too small, make text bigger and move it to top left for the thrust and RPM like it was in stock")
+        const float ReadingSize = 11.2f;
+        Vector2 EngineDial(int e, int dial) => new Vector2(RightLeft + e * (EngineWidth + 5f) + EngineWidth * (dial == 0 ? .36f : .855f), EngineTop + 28.5f);
         void BuildEngines()
         {
-            var p = page; var c = p.content; float w = EngineWidth, bottom = p.H - 5f; var scale = new ScreenPage.Strokes(p, c, "engine dials", 4 * 50, -.4f, ScreenPage.Dim); scale.Begin();
+            var p = page; var c = p.content; float w = EngineWidth, bottom = EngineTop + EngineHeight; var scale = new ScreenPage.Strokes(p, c, "engine dials", 4 * 50, -.4f, ScreenPage.Dim); scale.Begin();
             for (int e = 0; e < 2; e++)
             {
                 float x = RightLeft + e * (w + 5f); var box = new List<Vector4>(); ScreenPage.Frame(box, x, EngineTop, x + w, bottom, .5f); box.Add(new Vector4(x, EngineTop + 10.6f, x + w, EngineTop + 11f));
                 engineBox[e] = p.Quads(c, "engine box " + e, box, -.4f, ScreenPage.Dim);
-                p.Text(c, "engine name " + e, x + 4f, EngineTop + 1.6f, 50f, 7.6f, 0, ScreenPage.Bright, e == 0 ? "ENGINE L" : "ENGINE R", 6f, -.3f); stateText[e] = p.Text(c, "engine state " + e, x + w - 54f, EngineTop + 1.6f, 50f, 7.6f, 2, ScreenPage.Bright, "--", 5.4f, -.3f);
+                p.Text(c, "engine name " + e, x + 3f, EngineTop + 1.2f, 50f, 8.4f, 0, ScreenPage.Bright, e == 0 ? "ENGINE L" : "ENGINE R", 9f, -.3f); stateText[e] = p.Text(c, "engine state " + e, x + w - 59f, EngineTop + 1.2f, 56f, 8.4f, 2, ScreenPage.Bright, "--", 9f, -.3f);
                 for (int d = 0; d < 2; d++)
                 {
                     var at = EngineDial(e, d); Dial(scale, at, EngineRadius);
-                    var value = p.Text(c, (d == 0 ? "thrust " : "rpm ") + e, at.x - 8.5f, at.y - 3.4f, 17f, 6f, 1, ScreenPage.Bright, "--", 5.2f, -.3f); if (d == 0) thrustText[e] = value; else rpmText[e] = value;
-                    p.Text(c, "dial name " + e + d, at.x - 22f, at.y + 11.6f, 44f, 6f, 1, ScreenPage.Label, d == 0 ? "THRUST kN" : "RPM", 4.8f, -.3f);
+                    var value = p.Text(c, (d == 0 ? "thrust " : "rpm ") + e, x + w * d * .5f + 2.5f, EngineTop + 12.6f, 24f, 9f, 0, ScreenPage.Bright, "--", ReadingSize, -.3f); if (d == 0) thrustText[e] = value; else rpmText[e] = value;
+                    p.Text(c, "dial name " + e + d, x + w * d * .5f + 2.5f, bottom - 10f, w * .5f - 5f, 8f, 0, ScreenPage.Label, d == 0 ? "THRUST kN" : "RPM", 8.6f, -.3f);
                 }
                 engineArc[e] = new ScreenPage.Strokes(p, c, "engine arcs " + e, 2 * 40, -.5f, ScreenPage.Bright);
             }
@@ -376,7 +376,10 @@ namespace SuperBuccaneerS1A
         {
             var p = page; levels.Begin();
             void Level(float x, float share) { share = Mathf.Clamp01(share); levels.Add(new Vector2(x, BarBottom - 1f), new Vector2(x, BarBottom - 1f - share * (BarBottom - BarTop - 2f)), BarWidth - 2.4f); }
-            bool reheat = throttle > ReheatFrom + Detent, mil = !reheat && throttle >= MilFrom; Level(FuelX, fuel); Level(ThrottleX, Mathf.Min(throttle, ReheatFrom)); levels.End(); if (reheatZone.activeSelf != reheat) reheatZone.SetActive(reheat); if (milWord.activeSelf != mil) milWord.SetActive(mil);
+            bool reheat = throttle > ReheatFrom + Detent, mil = !reheat && throttle >= MilFrom; Level(FuelX, fuel); Level(ThrottleX, Mathf.Min(throttle, ReheatFrom)); levels.End();
+            float lit = reheat ? Mathf.InverseLerp(ReheatFrom, 1f, throttle) : 0f, line = Mathf.Lerp(BarBottom, BarTop, ReheatFrom);
+            burn.Begin(); if (reheat) burn.Add(new Vector2(ThrottleX, line), new Vector2(ThrottleX, line - lit * (line - BarTop - 1f)), BarWidth - 2.4f); burn.End();
+            if (milWord.activeSelf != mil) milWord.SetActive(mil);
             float hot = heat / HeatFull; heatArc.Begin(); Arc(heatArc, HeatAt, HeatRadius, hot); heatArc.End(); p.Colour(heatArc.paint, Grade(hot, .5f, .8f));
             // the dials glide to the newest reading every frame, so they never step
             float glide = Application.isPlaying ? 1f - Mathf.Exp(-Time.deltaTime * 18f) : 1f;
@@ -397,7 +400,7 @@ namespace SuperBuccaneerS1A
             }
             p.Write(clockText, clock); p.Write(massText, mass); p.Write(twrText, twr); p.Write(heatText, heat.ToString("0.0", CultureInfo.InvariantCulture), Grade(hot, .5f, .8f));
             p.Write(fuelText, Mathf.RoundToInt(fuel * 100f).ToString(CultureInfo.InvariantCulture) + "%", fuel < .15f ? ScreenPage.Red : fuel < .3f ? ScreenPage.Amber : ScreenPage.Bright);
-            p.Write(throttleText, reheat ? "AB" : mil ? "MIL" : Mathf.RoundToInt(Mathf.Clamp01(throttle / MilFrom) * 100f).ToString(CultureInfo.InvariantCulture) + "%" /* pilot: "0-100%, MIL, then AB" */, reheat ? ScreenPage.Red : mil ? ScreenPage.Amber : ScreenPage.Bright);
+            p.Write(throttleText, reheat ? "AB " + Mathf.RoundToInt(lit * 100f).ToString(CultureInfo.InvariantCulture) + "%" : mil ? "MIL" : Mathf.RoundToInt(Mathf.Clamp01(throttle / ReheatFrom) * 100f).ToString(CultureInfo.InvariantCulture) + "%" /* pilot: "0-100%, MIL, then AB"; "the AB text should also scale 0-100% like it does on the HUD" */, reheat ? ScreenPage.Red : mil ? ScreenPage.Amber : ScreenPage.Bright);
         }
     }
 }

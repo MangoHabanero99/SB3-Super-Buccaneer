@@ -218,14 +218,14 @@ namespace SuperBuccaneerS1A
             page.Text(c, "title", Left, 4.5f * f, Right - Left, 10f * f, 0, Bright, "FLIGHT TELEMETRY", 9.6f * f);
             page.Text(c, "stat label", Left, 17f * f, 22f, rt, 0, Label, "STAT:", rt);
             statText = page.Text(c, "stat", 32f, 17f * f, 24f, rt, 1, Bright, "NORM", 6.4f * f);
-            clock = page.Text(c, "clock", 110f, 17f * f, Right - 110f, rt, 2, Label, "00:00:00", rt);
+            clock = page.Text(c, "clock", 110f, 17f * f, Right - 110f, rt, 2, Label, "00:00:00", 8.2f * f);
             values = new ScreenPage.Line[Rows.Length];
             float split = Left + (Right - Left) * Split;
             for (int i = 0; i < Rows.Length; i++)
             {
                 float y = (RowTop + i * RowPitch) * f;
-                page.Text(c, Rows[i], Left, y, split - Left - 1f, rt, 0, Label, Rows[i], rt);
-                values[i] = page.Text(c, Rows[i] + " value", split, y, Right - split, rt, 2, Bright, "--", rt);
+                page.Text(c, Rows[i], Left, y, split - Left - 1f, rt, 0, Label, Rows[i], 7.7f * f);
+                values[i] = page.Text(c, Rows[i] + " value", split, y, Right - split, rt, 2, Bright, "--", 8.4f * f);
             }
             page.Quads(c, "rules", new List<Vector4> { new Vector4(Left, 28.2f * f, Right, 28.7f * f) }, -.7f, Label);
             statBox = page.Quads(c, "stat box", new List<Vector4> { new Vector4(31, 16.2f * f, 57, 16.7f * f), new Vector4(31, 25f * f, 57, 25.5f * f), new Vector4(31, 16.2f * f, 31.5f, 25.5f * f), new Vector4(56.5f, 16.2f * f, 57, 25.5f * f) }, -.7f, Bright);

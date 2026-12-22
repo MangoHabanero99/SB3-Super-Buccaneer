@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.3.6
+
+Requires Nuclear Option 0.35 and Blueprinter 2.2.0 or newer.
+
+Highlights
+- **Two carrier landing missions**, under Missions: *SB-3 Carrier Landing [EASY]* and *[HARD]* (storm and high wind)
+- **Sturdier landing gear.** New front and rear legs, 5 % stronger, with textured gear doors
+- **Tail hook drops from 400 km/h** (was 360), and a green HOOK light on the dash shows when it is down
+- **More places to spawn.** Large and underground hangars now take the SB-3
+
+Cockpit
+- Landing lights on the windscreen now match the HUD's slow / on speed / fast indicator
+- Throttle readout counts the afterburner from 0 to 100 %, like the HUD
+- Larger text on the dash screens, with engine readouts at the top of the main screen
+- Evenly spaced warning lights and textured panels
+
+Settings
+- New option to turn off sharing stock with the A-19 Brawler. It is on by default, the host's setting counts, and a change takes effect with the next mission. Find it in `BepInEx\config\superbuccaneer.sb3.cfg`
+
+Fixed
+- Canopy opening again after it had closed while parked
+
 ## 1.3.5
 
 Requires Nuclear Option 0.35 and Blueprinter 2.2.0 or newer.

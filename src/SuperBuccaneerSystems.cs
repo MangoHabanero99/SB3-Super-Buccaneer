@@ -66,7 +66,8 @@ namespace SuperBuccaneerS1A
         public float rollMinScale = .2f;
         public float dryThrust = 49000f;
         Rigidbody airframe;
-        // Sliding canopies driven by each native Canopy.openAmount (hangar preview, jettison) and by a parked rule.
+        // Sliding canopies driven by each native Canopy.openAmount: open in the hangar preview and at a ground spawn, then closed for good, as on every
+        // stock aircraft. No parked rule (pilot, 2026-12-21: "stop the canopy from reopening once it closes for the first time and your parked").
         [SerializeField] Component[] canopies;
         [SerializeField] Transform[] canopyNodes;
         [SerializeField] Vector3[] canopyClosed, canopyOpen;
@@ -74,8 +75,6 @@ namespace SuperBuccaneerS1A
         [SerializeField] Transform canopyLatch;
         [SerializeField] Quaternion canopyLatchRest;
         const float CanopyLatchTravel = .12f, CanopyLatchDegrees = 48f;
-        public float parkedCanopyRate = .22f;
-        float parkedCanopy;
         FieldInfo canopyOpenAmount;
         // Static crew meshes follow the native pilots: hidden once that pilot has ejected or died.
         [SerializeField] Component[] crew;
@@ -783,7 +782,7 @@ namespace SuperBuccaneerS1A
                 // SELECTION"); it also repainted the hangar preview, so the preview and the dropdown disagreed.
                 ownAirframeHider = new OwnAirframeHider(transform);   // 0.11.41: not in our own targeting camera
                 InitRwr();
-                var assist = gameObject.AddComponent<HookAssist>(); assist.systems = this; assist.aircraft = aircraft; assist.body = GetComponent<Rigidbody>();   // 1.3.5: carrier landings
+                var assist = hookAssist = gameObject.AddComponent<HookAssist>(); assist.systems = this; assist.aircraft = aircraft; assist.body = GetComponent<Rigidbody>();   // 1.3.5: carrier landings
                 gameObject.AddComponent<AiLow>();   // 1.3.5: an AI-flown SB-3 stays 30 m over the ground
             }
         }
@@ -2164,27 +2163,10 @@ namespace SuperBuccaneerS1A
                 if (pedalNodes[i]) pedalNodes[i].localRotation = pedalRest[i] * Quaternion.AngleAxis(yaw * pedalDegrees * pedalSigns[i], Vector3.right);
         }
 
-        FieldInfo speedOverGround;
         void AnimateCanopies(float deltaTime)
         {
             if (canopyNodes == null || canopies == null) return;
             if (canopyOpenAmount == null && canopies.Length > 0 && canopies[0]) canopyOpenAmount = Field(canopies[0], "openAmount");
-            if (Application.isPlaying)
-            {
-                bool parked = false;
-                var inputs = ReadRef(controlInputs, aircraft);
-                if (inputs != null)
-                {
-                    bool loaded = false;
-                    foreach (var gear in gears ?? Array.Empty<Gear>())
-                        loaded |= gear != null && gear.station && Read(compression, gear.station) > .015f;
-                    if (!airframe) airframe = GetComponent<Rigidbody>();
-                    // Unit.speed is over what is below, a ship's deck too (0.35 Aircraft.FixedUpdate): parked on a carrier under way counts
-                    if (speedOverGround == null) speedOverGround = Field(aircraft, "speed");
-                    parked = loaded && airframe && Read(speedOverGround, aircraft, airframe.velocity.magnitude) < .5f && Read(throttle, inputs, 1f) < .02f;
-                }
-                parkedCanopy = Mathf.MoveTowards(parkedCanopy, parked ? 1f : 0f, parkedCanopyRate * deltaTime);
-            }
             for (int i = 0; i < canopyNodes.Length; i++)
             {
                 var node = canopyNodes[i];
@@ -2196,7 +2178,7 @@ namespace SuperBuccaneerS1A
                     if (!canopyGone[i] && Application.isPlaying) { canopyGone[i] = true; PlayJettisonThump(canopies[i]); }
                     continue; // jettisoned
                 }
-                float amount = Mathf.Max(parkedCanopy, Mathf.Clamp01(Read(canopyOpenAmount, canopies[i])));
+                float amount = Mathf.Clamp01(Read(canopyOpenAmount, canopies[i]));
                 if (i == 0 && canopyLatch && canopyLatch.IsChildOf(transform))
                 {
                     float release = Mathf.Clamp01(amount / CanopyLatchTravel);
@@ -4164,52 +4146,81 @@ namespace SuperBuccaneerS1A
             jetLeft = left; jetRight = right; lampHost = host; lampFollowers = followers;
         }
         static void Show(Renderer r, bool on) { if (r && r.enabled != on) r.enabled = on; }
-        // v.114 carrier-style AOA indexer (active only in cockpit view with landing gear down and airborne):
-        //   < 6.5 deg: amber (fast); 6.5-7.5: amber+green; 7.5-9.5: green (on-speed);
-        //   9.5-10.5: green+red; 10.5-13.5: red (slow); > 13.5: red flashing 4 Hz (stall warning).
+        // HOOK (1.3.6, pilot, 2026-12-22: "add a HOOK light to the right of BRAKE"): lit while the tail hook is down. lampHook is the older lamp, RWR since 1.3.2
+        [SerializeField] Renderer lampTailHook;
+        HookAssist hookAssist;
+        public void ConfigureTailHookLamp(Renderer lamp) => lampTailHook = lamp;
+        // The AOA indexer on the windscreen frame shows what the game's own HUD indexer (0.35 AoAIndexer) shows (pilot, 2026-12-22: "can we change ours
+        // to match what the values outputted there are?"): green on top = slow, yellow = on speed, red at the bottom = fast; lit unless the gear is
+        // locked up, 1 m up or more, at 70 % throttle or less. e = (angle of attack - target) / range: slow over 1/3, fast under -1/3, on speed within 2/3.
+        // 0.35 has two HUDs with an indexer each and different angles: the flat one (AoAIndexer on AircraftParameters.HUDExtras, 9 / 3 degrees on the
+        // FS-12's, ours) and the physical one (PhysicalAoAIndexer on physicalHUDExtras, 7 / 3.5 on every aircraft). The lamps use the angles of the HUD
+        // that is up (HUDModeManager.CurrentMode, which the player can switch in flight).
         [SerializeField] Renderer lampAoaFast, lampAoaOnSpeed, lampAoaSlow;
-        public const float AoaFastMax = 7.5f, AoaOnSpeedMin = 6.5f, AoaOnSpeedMax = 10.5f, AoaSlowMin = 9.5f, AoaStallFlash = 13.5f;
-        public const float AoaGearDownMax = .25f, AoaMinForwardSpeed = 22f, AoaFlashHz = 4f;
+        public const float AoaTarget = 9f, AoaRange = 3f, AoaPhysicalTarget = 7f, AoaPhysicalRange = 3.5f, AoaMostThrottle = .7f, AoaLeastHeight = 1f;
+        public const int GearLockedUp = 1;     // LandingGear.GearState.LockedRetracted
+        public static bool AoaIndexerOn(int gearState, float height, float throttle) => gearState != GearLockedUp && height >= AoaLeastHeight && throttle <= AoaMostThrottle;
+        public const int HudPhysical = 1;      // HUDMode.Physical3D
+        float aoaTarget = AoaTarget, aoaRange = AoaRange, aoaPhysicalTarget = AoaPhysicalTarget, aoaPhysicalRange = AoaPhysicalRange;
+        bool aoaBound;
+        FieldInfo aoaGearState, aoaHeight, aoaCockpit, aoaBody, aoaHudManager, aoaHudMode;
         public void ConfigureAoaLamps(Renderer fast, Renderer onSpeed, Renderer slow)
         {
             lampAoaFast = fast; lampAoaOnSpeed = onSpeed; lampAoaSlow = slow;
         }
-        public static void AoaIndexerBands(float aoaDeg, float time, out bool fast, out bool onSpeed, out bool slow)
+        public static void AoaIndexerBands(float aoaDeg, float target, float range, out bool fast, out bool onSpeed, out bool slow)
         {
-            fast = aoaDeg < AoaFastMax;
-            onSpeed = aoaDeg >= AoaOnSpeedMin && aoaDeg <= AoaOnSpeedMax;
-            slow = aoaDeg > AoaSlowMin && (aoaDeg <= AoaStallFlash || Mathf.FloorToInt(time * AoaFlashHz * 2f) % 2 == 0);
+            float e = (aoaDeg - target) / range;
+            fast = e < -.3333f; onSpeed = Mathf.Abs(e) < .666667f; slow = e > .3333f;
         }
-        bool AnyWheelOnGround()
+        void BindAoaIndexer()
         {
-            var list = gears;
-            if (list == null || groundHit == null) return false;
-            for (int i = 0; i < list.Length; i++)
+            aoaBound = true;
+            var t = aircraft.GetType();
+            aoaGearState = FieldOf(t, "gearState"); aoaHeight = FieldOf(t, "radarAlt"); aoaCockpit = FieldOf(t, "cockpit");
+            if (aoaCockpit != null) aoaBody = FieldOf(aoaCockpit.FieldType, "rb");
+            var manager = Type.GetType("NuclearOption.PhysicalHUD.HUDModeManager, Assembly-CSharp");
+            if (manager != null)
             {
-                var g = list[i];
-                if (g != null && !g.lost && g.station && FastRead.Value(groundHit, g.station, out RaycastHit hit) && hit.collider)
-                    return true;
+                aoaHudManager = manager.BaseType?.GetField("i", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                aoaHudMode = FieldOf(manager, "<CurrentMode>k__BackingField");
             }
-            return false;
+            try
+            {
+                var parameters = t.GetMethod("GetAircraftParameters", Fields, null, Type.EmptyTypes, null)?.Invoke(aircraft, null);
+                if (parameters == null) return;
+                ReadAoaAngles(parameters, "HUDExtras", "AoAIndexer", "AoARange", ref aoaTarget, ref aoaRange);
+                ReadAoaAngles(parameters, "physicalHUDExtras", "NuclearOption.PhysicalHUD.PhysicalAoAIndexer", "aoaRange", ref aoaPhysicalTarget, ref aoaPhysicalRange);
+            }
+            catch (Exception e) { Debug.LogWarning("[Buccaneer] AOA indexer keeps the stock angles: " + e.Message); }
         }
-        void UpdateAoaIndexer(bool live, float retraction)
+        static void ReadAoaAngles(object parameters, string extrasField, string indexerType, string rangeField, ref float target, ref float range)
+        {
+            var hud = FieldOf(parameters.GetType(), extrasField)?.GetValue(parameters) as GameObject;
+            var type = Type.GetType(indexerType + ", Assembly-CSharp"); var indexer = hud && type != null ? hud.GetComponentInChildren(type, true) : null;
+            if (!indexer) return;
+            float t = Read(FieldOf(type, "targetAoA"), indexer), r = Read(FieldOf(type, rangeField), indexer);
+            if (r > .01f) { target = t; range = r; }
+        }
+        bool PhysicalHudUp() => ReadRef(aoaHudManager, null) is UnityEngine.Object manager && manager && FastRead.Int(aoaHudMode, manager, 0) == HudPhysical;
+        void UpdateAoaIndexer(bool live)
         {
             if (!lampAoaFast && !lampAoaOnSpeed && !lampAoaSlow) return;
-            bool active = live && !previewHeld && retraction < AoaGearDownMax && !AnyWheelOnGround();
-            if (active)
+            bool fast = false, onSpeed = false, slow = false;
+            if (live && !previewHeld && aircraft)
             {
-                if (!airframe) airframe = GetComponent<Rigidbody>();
-                Vector3 vel = airframe ? airframe.velocity : Vector3.zero;
-                float fwd = Vector3.Dot(vel, transform.forward);
-                if (fwd > AoaMinForwardSpeed)
+                if (!aoaBound) BindAoaIndexer();
+                var inputs = ReadRef(controlInputs, aircraft);
+                if (aoaGearState != null && aoaHeight != null && aoaBody != null && inputs != null &&
+                    AoaIndexerOn(FastRead.Int(aoaGearState, aircraft, GearLockedUp), Read(aoaHeight, aircraft), Read(throttle, inputs, 1f)) &&
+                    ReadRef(aoaCockpit, aircraft) is Component cockpit && cockpit && ReadRef(aoaBody, cockpit) is Rigidbody body && body)
                 {
-                    float aoa = Mathf.Atan2(-Vector3.Dot(vel, transform.up), fwd) * Mathf.Rad2Deg;
-                    AoaIndexerBands(aoa, Time.time, out bool f, out bool o, out bool s);
-                    Show(lampAoaFast, f); Show(lampAoaOnSpeed, o); Show(lampAoaSlow, s);
-                    return;
+                    Vector3 v = cockpit.transform.InverseTransformDirection(body.velocity);
+                    bool physical = PhysicalHudUp();
+                    AoaIndexerBands(Mathf.Atan2(v.y, v.z) * -Mathf.Rad2Deg, physical ? aoaPhysicalTarget : aoaTarget, physical ? aoaPhysicalRange : aoaRange, out fast, out onSpeed, out slow);
                 }
             }
-            Show(lampAoaFast, false); Show(lampAoaOnSpeed, false); Show(lampAoaSlow, false);
+            Show(lampAoaFast, fast); Show(lampAoaOnSpeed, onSpeed); Show(lampAoaSlow, slow);
         }
 
         // 0.11.8 (Blender v.30) accelerometer on the starboard coaming: the needle shows the normal load factor (G along the
@@ -4693,7 +4704,7 @@ namespace SuperBuccaneerS1A
             if (boot != BootReady)
             {
                 bool test = boot == BootLampTest;
-                foreach (var lamp in new[] { lampFlaps, lampBlc, lampBrake, lampFireL, lampFireR, lampHook, lampAoaFast, lampAoaOnSpeed, lampAoaSlow }) Show(lamp, test);
+                foreach (var lamp in new[] { lampFlaps, lampBlc, lampBrake, lampFireL, lampFireR, lampHook, lampTailHook, lampAoaFast, lampAoaOnSpeed, lampAoaSlow }) Show(lamp, test);
                 ShowBootCells(test);
                 if (powerNeedle) powerNeedle.localRotation = powerNeedleRest * Quaternion.AngleAxis((test ? .5f : -.5f) * 2f * powerNeedleSweep, powerNeedleAxis);
                 return;
@@ -4701,10 +4712,11 @@ namespace SuperBuccaneerS1A
             Show(lampFlaps, live && flapAmount > lampFlapsOn);
             Show(lampBlc, live && blcBlowing > lampBlcOn);
             Show(lampBrake, live && airbrake > lampBrakeOn);
+            Show(lampTailHook, live && hookAssist && hookAssist.Down);
             UpdateRwr(live);
             Show(lampFireL, live && FireLamp(jetLeft, ref fireArmedL));
             Show(lampFireR, live && FireLamp(jetRight, ref fireArmedR));
-            UpdateAoaIndexer(live, gearRetraction);
+            UpdateAoaIndexer(live);
         }
 
         // 1.0.3 performance: SampleAnimation rebinds and writes every curve of a clip over the whole model, and it ran for the

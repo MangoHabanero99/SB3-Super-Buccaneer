@@ -36,7 +36,7 @@ To update, replace the old `SB-3_Super_Buccaneer_<version>.dll` with the new one
 The single DLL holds the aircraft's code and its Blueprinter package. Blueprinter finds the package inside the DLL when the game loads. Check `BepInEx\LogOutput.log` or `Player.log` for:
 
 ```
-Super Buccaneer S.1A 1.3.5: runtime loaded, package SuperBuccaneerS1A_1.3.5.nobp embedded.
+Super Buccaneer S.1A 1.3.6: runtime loaded, package SuperBuccaneerS1A_1.3.6.nobp embedded.
 ```
 
 ## What's in it
@@ -49,6 +49,7 @@ Super Buccaneer S.1A 1.3.5: runtime loaded, package SuperBuccaneerS1A_1.3.5.nobp
   - Lower screens: an airframe page (control surfaces, nozzles, airbrake, landing gear), a navball, and a flight telemetry page.
   - Canopy frame: weapon and ammo, flares or jammer power, and laser readouts.
   - Bay screen: a bomb-bay camera that comes on when the bay is used.
+  - Landing lights on the windscreen: slow, on speed and fast, matching the HUD, and a HOOK light when the tail hook is down.
   - Warnings: MSL missile-warning panels, an RWR lamp with a lock tone, and engine fire lamps. The screens turn blue when the nose breaks off.
 - **Fuel:** 6,000 kg internal.
 - **Lights and markings:** green formation light strips like the stock jets' (lit with the gear down or by the nav-light key), static dischargers, and service stencils on every livery.
@@ -57,8 +58,9 @@ Super Buccaneer S.1A 1.3.5: runtime loaded, package SuperBuccaneerS1A_1.3.5.nobp
   - BDF: Grey/Green Camouflage, Navy Camouflage, Night Fighter, Desert Digital.
   - Both factions: Pink Digital, Tiger Stripe, Alpine Splinter, Woodland Stalker.
 - **AI:** AI pilots fly the SB-3 fast and low, about 30 m over the ground on the way to and from targets, and climb when an attack needs height. The game's own AI still picks targets and weapons, and flies takeoff and landing.
-- **Bases:** spawns from hangars, revetments, shelters and the deck of the Hyperion Class Carrier. It takes off from the ramp and lands on the arrestor cables with its tail hook, which is fitted by default and takes the livery's colour.
-- **Shared stock:** the SB-3 and the A-19 Brawler draw on one pool of airframes, so A-19 factories supply both.
+- **Bases:** spawns from hangars (large and underground ones too), revetments, shelters and the deck of the Hyperion Class Carrier. It takes off from the ramp and lands on the arrestor cables with its tail hook, which is fitted by default and takes the livery's colour. The hook drops by itself on approach with the gear down, below 400 km/h.
+- **Missions:** *SB-3 Carrier Landing [EASY]* and *[HARD]* in the game's Missions list, single player.
+- **Shared stock:** the SB-3 and the A-19 Brawler draw on one pool of airframes, so A-19 factories supply both. To turn this off, set `Share stock with the A-19` to `false` in `BepInEx\config\superbuccaneer.sb3.cfg`; the host's setting counts, from the next mission.
 
 ## Building from source
 
