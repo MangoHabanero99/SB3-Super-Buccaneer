@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.3.5
+
+Requires Nuclear Option 0.35 and Blueprinter 2.2.0 or newer.
+
+Added
+- **Carrier operations:** the SB-3 spawns on the Hyperion Class Carrier's deck, takes off from its ramp and lands on its arrestor cables. New tail hook, fitted by default, in the livery's colour. The landing gear takes harder touchdowns
+- **Shared stock:** the SB-3 and the A-19 Brawler draw on one pool of airframes, so A-19 factories supply both
+- **New cockpit screens:** the main screen shows radar, fuel, throttle (0-100%, MIL, AB), heat, a damage picture of all 29 sections, the stores on every station and both engines. The lower screens show an airframe page, a navball and a flight telemetry page. The canopy frame panels show weapon and ammo, flares or jammer power, and laser
+- The green of the cockpit screens follows your HUD colour
+- Start-up text on the screens while the engines spool up; the whole start-up takes about 7 seconds
+- Variable engine nozzles that open for afterburner
+
+Changed
+- **AI pilots fly the SB-3 fast and low,** about 30 m over the ground on the way to and from targets, and climb when an attack needs height
+- The Pave Spike pod raises laser and ground spotting range to 20 km (was 15 km), the full range of the AGR-50
+- The afterburner flame is dimmer and shifts from blue at light-off to amber at full power
+- Reworked cockpit panels, seat-side switches, dash paint and canopy glass; shorter throttle travel
+- Weathered AGR-50 silo
+- The stock HUD weapon and countermeasure readouts are shown again
+- New aircraft description
+
+Fixed
+- Spawning at some airbases no longer tears off the nose or breaks the landing gear, and the spawn menu's preview keeps its gear
+- Bullet hits on the SB-3 make a sound again, and the 57mm cannon's shells show their impacts (both missing since game 0.35)
+- The engines start when you spawn with the throttle already up
+- A camera error when restarting a mission
+
 ## 1.3.4
 
 Requires Nuclear Option 0.35 and Blueprinter 2.2.0 or newer.

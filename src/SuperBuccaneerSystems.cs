@@ -783,6 +783,8 @@ namespace SuperBuccaneerS1A
                 // SELECTION"); it also repainted the hangar preview, so the preview and the dropdown disagreed.
                 ownAirframeHider = new OwnAirframeHider(transform);   // 0.11.41: not in our own targeting camera
                 InitRwr();
+                var assist = gameObject.AddComponent<HookAssist>(); assist.systems = this; assist.aircraft = aircraft; assist.body = GetComponent<Rigidbody>();   // 1.3.5: carrier landings
+                gameObject.AddComponent<AiLow>();   // 1.3.5: an AI-flown SB-3 stays 30 m over the ground
             }
         }
         OwnAirframeHider ownAirframeHider;
@@ -1047,14 +1049,25 @@ namespace SuperBuccaneerS1A
         // never leave their aircraft, so the game has no handler for this. Destroy is deferred to the end of the frame, so
         // here, before anything goes, a camera pivot inside this aircraft or one of its debris bodies is unparented and the
         // camera falls back to the free camera (SetFollowingUnit(null), as the game does with nothing to follow).
+        // 1.3.5 (pilot's log: mission restart threw "ArgumentException ... Key: CI-22" in CameraChaseState.Initialize from our
+        // RescueCamera): when the whole scene is torn down (restart, quit to menu) the camera manager is deactivated with the
+        // aircraft it follows, and unparenting the pivot activated it again mid-teardown (CameraStateManager.OnEnable ->
+        // Initialize, run a second time). Nothing needs rescuing then, so the rescue runs only while the scene stays loaded and
+        // the camera manager is active.
+        // 2026-12-21 (pilot's log: the rescue still ran in a mission restart's teardown, after "Start load scene MainMenu"):
+        // the scene still reads loaded and the manager active at that point. A wreck is removed only after
+        // Aircraft.WaitRemoveAircraft's 30 s of game time, so a teardown is told apart by the game being stopped (restart and
+        // quit-to-menu run at time scale 0) or by our scene no longer being the active one (the menu scene took over).
         void RescueCamera()
         {
             try
             {
+                if (!gameObject.scene.isLoaded || Time.timeScale <= 0f ||
+                    UnityEngine.SceneManagement.SceneManager.GetActiveScene() != gameObject.scene) return;
                 var camType = Type.GetType("CameraStateManager, Assembly-CSharp");
                 var singleton = camType?.BaseType?.GetField("i", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
                 var cam = singleton?.GetValue(null) as Component;
-                if (!cam) return;
+                if (!cam || cam is Behaviour manager && !manager.isActiveAndEnabled) return;
                 var pivot = camType.GetField("cameraPivot", Fields)?.GetValue(cam) as Transform;
                 var main = camType.GetField("mainCamera", Fields)?.GetValue(cam) as Camera;
                 bool Inside(Transform t) => t && (t.IsChildOf(transform) || debrisBodies.Any(d => d && t.IsChildOf(d.transform)) ||
@@ -1217,17 +1230,32 @@ namespace SuperBuccaneerS1A
         // Lerp(1, ReheatNightLevel, darkness), darkness from the sun's elevation as for the cockpit flood (FloodDarkness).
         // If the sun cannot be read the daytime level is kept.
         public const float ReheatNightLevel = .6f, ReheatNightInterval = .5f, ReheatBrightnessCap = .25f;
-        FieldInfo reheatTemperatureField;
+        // 1.3.5 (pilot, 2026-12-21: "Take design of the afterburner flame we did for the A-55B and apply it here"; A55BReheat).
+        // (1) The plume has its own day / night level, below the jet pipe's: ReheatDayLevel by day, ReheatPlumeNightLevel at
+        //     night (A-55B DayLevel .25 / NightLevel .4, pilot 2026-12-15: "still too bright compared to stock"). The jet pipe
+        //     glow keeps Lerp(1, ReheatNightLevel, darkness), the A-55B's PipeDayLevel 1 / PipeNightLevel .6.
+        // (2) The flame colour runs as a real reheat flame's: _Temperature from ReheatTemperatureLightOff (faint blue-violet,
+        //     lean) at light-off to ReheatTemperatureFull (amber) at full reheat, by amount ^ ReheatTemperatureCurve. It had held
+        //     temperature x min(amount, 25 %): always the amber end.
+        // (3) The jet pipe's reheat light takes the same course, ReheatBlueFlame at light-off to ReheatOrangeFlame at full
+        //     (amount ^ ReheatTemperatureCurve), on top of the dry red glow (pilot, A-55B 2026-12-18: "a brighter orange/blue
+        //     inside when afterburner is on like in real life").
+        public const float ReheatDayLevel = .25f, ReheatPlumeNightLevel = .4f;
+        public const float ReheatTemperatureLightOff = 1f, ReheatTemperatureFull = 0f, ReheatTemperatureCurve = .6f;
+        public static readonly Color ReheatBlueFlame = new Color(.32f, .42f, 1f), ReheatOrangeFlame = new Color(1f, .48f, .14f);
         static readonly int TemperatureId = Shader.PropertyToID("_Temperature");
-        float reheatNightGain = 1f, reheatNightClock = -1f;
+        float reheatNightGain = 1f, reheatDarkness, reheatNightClock = -1f;
+        float[] reheatHot;   // per engine: amount ^ ReheatTemperatureCurve, the pipe glow's blue-to-orange share
         FieldInfo reheatGlowField;
         readonly Dictionary<object, float> reheatGlowBase = new Dictionary<object, float>();
         public static float ReheatNightGain(float darkness) => Mathf.Lerp(1f, ReheatNightLevel, Mathf.Clamp01(darkness));
+        public static float ReheatPlumeLevel(float darkness) => Mathf.Lerp(ReheatDayLevel, ReheatPlumeNightLevel, Mathf.Clamp01(darkness));
         float ReheatGain()
         {
             if (!Application.isPlaying || Time.time < reheatNightClock) return reheatNightGain;
             reheatNightClock = Time.time + ReheatNightInterval;
-            reheatNightGain = ReadSunElevation(out float elevation) ? ReheatNightGain(FloodDarkness(elevation)) : 1f;
+            reheatDarkness = ReadSunElevation(out float elevation) ? Mathf.Clamp01(FloodDarkness(elevation)) : 0f;
+            reheatNightGain = ReheatNightGain(reheatDarkness);
             return reheatNightGain;
         }
         const float ReheatMinLength = .45f, ReheatMinBrightness = .28f, ReheatShakeLength = .04f;
@@ -1356,7 +1384,10 @@ namespace SuperBuccaneerS1A
                     // Native emission = white x afterburnerAmount x nozzleGlowBrightness, so hold it at the capped level.
                     WriteFloat(reheatGlowField, each, glowBase * night * (amount > shown ? shown / amount : 1f));
                 }
-            intensity *= night;
+            intensity *= ReheatPlumeLevel(reheatDarkness);   // 1.3.5: the plume's own day / night level (A-55B)
+            if (reheatHot == null || reheatHot.Length != reheatNozzles.Length) reheatHot = new float[reheatNozzles.Length];
+            float hot = Mathf.Pow(amount, ReheatTemperatureCurve);
+            reheatHot[index] = lit ? hot : 0f;
             if (pivot)
             {
                 pivot.localScale = reheatPivotScale[index];
@@ -1368,7 +1399,9 @@ namespace SuperBuccaneerS1A
                     float seed = index * 17.3f;
                     float length = Mathf.Lerp(ReheatMinLength, 1f, growth);
                     length *= 1f + ReheatShakeLength * ReheatNoise(seed, time * 23f);
-                    pivot.localScale = Vector3.Scale(reheatPivotScale[index], new Vector3(1f, 1f, length));
+                    // 1.3.5 (S2.A v.115, A-55B): the plume is as wide as the variable nozzle's exit now (1 when closed)
+                    float width = nozzleFlaps ? nozzleFlaps.ExitScale(index) : 1f;
+                    pivot.localScale = Vector3.Scale(reheatPivotScale[index], new Vector3(width, width, length));
                     var lateral = new Vector3(ReheatNoise(time * 31f, seed + 3f), ReheatNoise(seed + 7f, time * 29f), 0f);
                     pivot.localPosition += pivot.parent.InverseTransformVector(pivot.rotation * lateral * ReheatShakeOffset);
                     flicker += ReheatFlicker * (.8f * ReheatNoise(time * 27f, index * 5.1f) + .2f * ReheatNoise(index * 9.7f, time * 61f));
@@ -1390,9 +1423,9 @@ namespace SuperBuccaneerS1A
                 if (reheatBlock == null) reheatBlock = new MaterialPropertyBlock();
                 flame.GetPropertyBlock(reheatBlock);
                 reheatBlock.SetFloat(BrightnessId, Read(reheatBrightnessField, stage) * intensity * flicker);
-                // Native sets _Temperature = temperature x afterburnerAmount on the material; the block holds the capped level.
-                if (stage != null) reheatTemperatureField = reheatTemperatureField ?? stage.GetType().GetField("temperature", Fields);
-                if (reheatTemperatureField != null) reheatBlock.SetFloat(TemperatureId, Read(reheatTemperatureField, stage) * shown);
+                // 1.3.5 (A-55B): blue-violet at light-off to amber at full reheat; the block overrides native's
+                // temperature x afterburnerAmount on the material.
+                reheatBlock.SetFloat(TemperatureId, Mathf.Lerp(ReheatTemperatureLightOff, ReheatTemperatureFull, hot));
                 flame.SetPropertyBlock(reheatBlock);
             }
             // The pipe glow's reheat share: 0 dry, 1 at the capped level, night-scaled like the flame, with the flame's flicker.
@@ -1831,7 +1864,7 @@ namespace SuperBuccaneerS1A
         void FreeBrokenLegCollider(Component station, int index)
         {
             if (!(Field(station, "gearCollider")?.GetValue(station) is BoxCollider box) || !box) return;
-            float sink = Mathf.Clamp(Read(compression, station), 0f, .5f);
+            float sink = Mathf.Clamp(Read(compression, station), 0f, .6f);
             float scale = Mathf.Abs(box.transform.lossyScale.y);
             if (sink > 0f && scale > 1e-4f)
             {
@@ -2131,6 +2164,7 @@ namespace SuperBuccaneerS1A
                 if (pedalNodes[i]) pedalNodes[i].localRotation = pedalRest[i] * Quaternion.AngleAxis(yaw * pedalDegrees * pedalSigns[i], Vector3.right);
         }
 
+        FieldInfo speedOverGround;
         void AnimateCanopies(float deltaTime)
         {
             if (canopyNodes == null || canopies == null) return;
@@ -2145,7 +2179,9 @@ namespace SuperBuccaneerS1A
                     foreach (var gear in gears ?? Array.Empty<Gear>())
                         loaded |= gear != null && gear.station && Read(compression, gear.station) > .015f;
                     if (!airframe) airframe = GetComponent<Rigidbody>();
-                    parked = loaded && airframe && airframe.velocity.magnitude < .5f && Read(throttle, inputs, 1f) < .02f;
+                    // Unit.speed is over what is below, a ship's deck too (0.35 Aircraft.FixedUpdate): parked on a carrier under way counts
+                    if (speedOverGround == null) speedOverGround = Field(aircraft, "speed");
+                    parked = loaded && airframe && Read(speedOverGround, aircraft, airframe.velocity.magnitude) < .5f && Read(throttle, inputs, 1f) < .02f;
                 }
                 parkedCanopy = Mathf.MoveTowards(parkedCanopy, parked ? 1f : 0f, parkedCanopyRate * deltaTime);
             }
@@ -3083,6 +3119,9 @@ namespace SuperBuccaneerS1A
             if (Application.isPlaying)
             {
                 GameCompat.BindMasslessParts(aircraft);       // before the first physics-mode switch unparents them
+                CaptureSpawnPoses();
+                CaptureDeck();
+                gameObject.AddComponent<SpawnRealign>().systems = this;
                 repairedAudio = GameCompat.RepairAudio(aircraft, jets);
                 GameCompat.RepairWarningLights(aircraft);
                 GameCompat.FillStockTextures(aircraft);
@@ -3179,7 +3218,7 @@ namespace SuperBuccaneerS1A
         // between the nose and main wheels); the held aircraft is eased down and pitched until the native gear compressions
         // match, within limits in case the gear does not read the ground in the preview.
         public float previewSagRate = 4f, previewSinkLimit = .35f, previewPitchLimit = 3f;
-        float previewSink, previewPitch;
+        float previewSink, previewPitch, previewPivotZ;
         FieldInfo springField;
         public static Vector2 StaticCompression(float mass, float comZ, float noseZ, float mainZ, float noseSpring, float mainSpring)
         {
@@ -3223,7 +3262,12 @@ namespace SuperBuccaneerS1A
             float mainZ = (transform.InverseTransformPoint(gears[0].nativeWheel.position).z + transform.InverseTransformPoint(gears[1].nativeWheel.position).z) / 2f;
             float wanted = Mathf.Atan2((target.x - nose) - (target.y - main), Mathf.Max(1f, noseZ - mainZ)) * Mathf.Rad2Deg * step;   // + = nose down
             float pitch = Mathf.Clamp(previewPitch + wanted, -previewPitchLimit, previewPitchLimit) - previewPitch;
-            previewSink += sink; previewPitch += pitch;
+            previewSink += sink; previewPitch += pitch; previewPivotZ = mainZ;
+            if (deckGearHeld)
+            {
+                WriteFloat(compression, gears[0].station, Read(compression, gears[0].station) + sink); WriteFloat(compression, gears[1].station, Read(compression, gears[1].station) + sink);
+                WriteFloat(compression, gears[2].station, nose + sink + Mathf.Tan(pitch * Mathf.Deg2Rad) * (noseZ - mainZ));
+            }
             var pivot = transform.TransformPoint(new Vector3(0f, 0f, mainZ));
             transform.position -= transform.up * sink;
             transform.RotateAround(pivot, transform.right, pitch);
@@ -3405,7 +3449,8 @@ namespace SuperBuccaneerS1A
             UpdateElevatorBlc();
             ApplyDamageToAerodynamics();
             HoldPreview();
-            if (previewHeld) { FreezePreviewBodies(); UpdateCrewCapsule(); PreviewSettle(Time.fixedDeltaTime); return; }
+            if (previewHeld) { FreezePreviewBodies(); UpdateCrewCapsule(); if (!PreviewAligning) PreviewSettle(Time.fixedDeltaTime); return; }
+            UpdateSpawnHold();
             SyncAirframeMass(false);
             ScaleRootImpactDamage();
             UpdateCrewCapsule();
@@ -3417,6 +3462,236 @@ namespace SuperBuccaneerS1A
             UpdateNegativeGLimit();
             TrackDebrisReference(Time.fixedDeltaTime);
             UpdateDebrisGuard();
+        }
+
+        // 1.3.5 spawn hold (users and pilot, game 0.35: at some Inverno airbases a hangar spawn tore the nose off (Baftan) or
+        // broke the gear (Pathara); Kramenka was clean). The gear probe saw the bad spawns start with no floor under any wheel
+        // (every gear ray hit nothing), the airframe pushed 12 cm up within one step and the radome section off at -1.7 HP,
+        // and the floor found 0.53 m below the bump stops five steps later: the hangar's colliders were not there for the
+        // first physics steps. So a ground spawn (authority copy, gear down, nearly still) holds every body of the aircraft
+        // kinematic from its first physics step until all gear stations still attached have read ground for
+        // SpawnHoldGroundSteps steps in a row, or SpawnHoldMaxSeconds have passed (then one fail-safe warning). Bodies the
+        // physics-mode switch creates during the hold are held too; only the bodies this hold froze are released.
+        public const float SpawnHoldMaxSeconds = 3f, SpawnHoldMaxSpeed = 2f;
+        public const int SpawnHoldGroundSteps = 3;
+        int spawnHoldState;   // 0 not decided, 1 holding, 2 done
+        int spawnHoldGrounded, spawnRealignSteps;
+        float spawnHoldUntil;
+        readonly List<Rigidbody> spawnHeld = new List<Rigidbody>(48);
+
+        // 1.3.5 spawn realign (pilot, Inverno shelters; gear probe v4, 2026-12-20). The hold alone did not help: on the bad
+        // spawns the root body alone was moved between the spawn frame and the first physics step, while the sections (off
+        // the root since the physics-mode switch) stayed on the correct spawn pose. Baftan: root 0.31 m right, 0.16 m down
+        // and 0.35 m forward, into the shelter's front door (radome to 8.75 HP when the joints pulled it back). Pathara:
+        // 0.36 m down, each main gear read 0.45 m of compression on its first step (limit 0.4) and all three legs broke.
+        // What writes the root there is not known; other spawns show 0 to 5 cm. So each section's pose in the root's frame
+        // is kept from Awake, and during the hold the root is put back on the pose its sections agree on. SpawnRealign
+        // (its own component, run before every other script) does this ahead of LandingGear.FixedUpdate.
+        public const float SpawnRealignMin = .005f, SpawnRealignMax = 2f, SpawnRealignAgree = .03f;
+        Vector3[] spawnLocalPos;
+        Quaternion[] spawnLocalRot;
+        Vector3[] spawnImplied;
+        Quaternion[] spawnImpliedRot;
+        float[] spawnSort;
+        bool spawnRealignWarned;
+        float spawnHoldStepAt = -1f;
+        internal bool SpawnHoldDone => spawnHoldState == 2;
+
+        void CaptureSpawnPoses()
+        {
+            if (damageParts == null) return;
+            spawnLocalPos = new Vector3[damageParts.Length];
+            spawnLocalRot = new Quaternion[damageParts.Length];
+            spawnImplied = new Vector3[damageParts.Length];
+            spawnImpliedRot = new Quaternion[damageParts.Length];
+            spawnSort = new float[damageParts.Length];
+            var inverse = Quaternion.Inverse(transform.rotation);
+            for (int i = 0; i < damageParts.Length; i++)
+            {
+                if (!damageParts[i]) continue;
+                spawnLocalPos[i] = inverse * (damageParts[i].transform.position - transform.position);
+                spawnLocalRot[i] = inverse * damageParts[i].transform.rotation;
+            }
+        }
+
+        float SpawnMedian(int n, int axis)
+        {
+            for (int i = 0; i < n; i++) spawnSort[i] = spawnImplied[i][axis];
+            Array.Sort(spawnSort, 0, n);
+            return spawnSort[n / 2];
+        }
+
+        void RealignSpawnRoot()
+        {
+            if (spawnLocalPos == null || damageParts == null) return;
+            if (!airframe) airframe = GetComponent<Rigidbody>();
+            int n = 0;
+            for (int i = 0; i < damageParts.Length; i++)
+            {
+                var p = damageParts[i];
+                if (!p || p.transform == transform || p.transform.IsChildOf(transform)) continue;   // rides the root
+                if (!p.TryGetComponent<Rigidbody>(out var r) || r == airframe) continue;
+                spawnImpliedRot[n] = p.transform.rotation * Quaternion.Inverse(spawnLocalRot[i]);
+                spawnImplied[n] = p.transform.position - spawnImpliedRot[n] * spawnLocalPos[i];
+                n++;
+            }
+            if (n < 3) return;
+            // the pose most sections agree on (median; a section that has moved since Awake, a flap, does not count)
+            var pose = new Vector3(SpawnMedian(n, 0), SpawnMedian(n, 1), SpawnMedian(n, 2));
+            int agree = 0, nearest = 0;
+            for (int i = 0; i < n; i++)
+            {
+                float d = (spawnImplied[i] - pose).magnitude;
+                if (d <= SpawnRealignAgree) agree++;
+                if (d < (spawnImplied[nearest] - pose).magnitude) nearest = i;
+            }
+            if (agree < 3 || agree * 2 < n) return;   // sections not on one pose: not a fresh spawn
+            var rotation = spawnImpliedRot[nearest];
+            float off = (transform.position - pose).magnitude;
+            if (off < SpawnRealignMin && Quaternion.Angle(transform.rotation, rotation) < .05f || off > SpawnRealignMax) return;
+            transform.SetPositionAndRotation(pose, rotation);
+            if (airframe) { airframe.position = pose; airframe.rotation = rotation; }
+            if (spawnRealignWarned) return;
+            spawnRealignWarned = true;
+            Debug.LogWarning($"[Buccaneer] spawn: the airframe body was {off:0.00} m off its {n} sections; put back on their pose.");
+        }
+
+        // The spawn menu's preview has no authority, so the spawn hold never took it: at Borealis (Inverno; pilot, 2026-12-21: "no
+        // landing gear in the spawn menu") the root was off its sections at the first physics step as in the Inverno spawns, the
+        // wheels read over their limit and LandingGear broke all three. SpawnRealign calls this before LandingGear's step: the
+        // preview is held and its root put back for its first PreviewRealignSteps; only then does it settle on its springs.
+        public const int PreviewRealignSteps = 25;
+        int previewSteps;
+        bool PreviewAligning => previewHeld && previewSteps < PreviewRealignSteps;
+        internal bool RealignPreview()
+        {
+            HoldPreview();
+            if (!PreviewAligning) return false;
+            previewSteps++; spawnHoldState = 2; FreezePreviewBodies();
+            if (!CarryPreview()) RealignSpawnRoot();
+            else if (previewSteps == DeckGearSteps) HoldDeckGear();
+            return true;
+        }
+
+        // The preview on a ship under way (pilot, 2026-12-21: "SB3 is drifting in annex carrier spawn preview. other planes dont"). The
+        // game gives its preview the deck's speed and lets it ride on its wheels; ours is held kinematic, so the ship sailed out from
+        // under it. Awake (the preview is created on the deck point the menu just hit) keeps the pose of the root and of every part in
+        // the frame of the moving body under it; the held preview is put on that pose each frame and physics step (SpawnRealign, before
+        // every other script), with its settling on top. No moving body below (an airbase): nothing changes.
+        const int DeckLayers = 1 << 6 | 1 << 11;       // PhysicsLayers.Statics, Ships: what the menu's own ray hits
+        const int DeckGearSteps = 3;
+        Rigidbody previewDeck; Vector3 deckPos; Quaternion deckRot; Transform[] deckParts; Vector3[] deckPartPos; Quaternion[] deckPartRot; bool deckGearHeld;
+        void CaptureDeck()
+        {
+            if (!Physics.Raycast(transform.position + Vector3.up, Vector3.down, out var below, 6f, DeckLayers, QueryTriggerInteraction.Ignore) || !below.rigidbody) return;
+            previewDeck = below.rigidbody; var frame = Quaternion.Inverse(previewDeck.rotation); var own = Quaternion.Inverse(transform.rotation);
+            deckPos = frame * (transform.position - previewDeck.position); deckRot = frame * transform.rotation;
+            deckParts = (damageParts ?? new Component[0]).Concat(massParts ?? new Component[0]).Concat(new[] { crewCapsule }).Where(p => p && p.transform != transform)
+                .Select(p => p.transform).Distinct().OrderBy(TransformDepth).ToArray();      // a parent before its children
+            deckPartPos = deckParts.Select(p => own * (p.position - transform.position)).ToArray(); deckPartRot = deckParts.Select(p => own * p.rotation).ToArray();
+        }
+        internal bool CarryPreview()
+        {
+            if (!previewHeld || !previewDeck) return false;
+            var deck = previewDeck.transform; var rotation = deck.rotation * deckRot; var position = deck.position + deck.rotation * deckPos;
+            Still(transform); transform.SetPositionAndRotation(position, rotation);
+            transform.position -= transform.up * previewSink;
+            transform.RotateAround(transform.TransformPoint(new Vector3(0f, 0f, previewPivotZ)), transform.right, previewPitch);
+            for (int i = 0; i < deckParts.Length; i++)
+            {
+                var p = deckParts[i];
+                if (!p || p.IsChildOf(transform)) continue;      // rides the root
+                Still(p); p.SetPositionAndRotation(position + rotation * deckPartPos[i], rotation * deckPartRot[i]);
+            }
+            return true;
+        }
+        // an interpolated body would draw at its own old poses instead of the deck's
+        static void Still(Transform t) { if (t.TryGetComponent<Rigidbody>(out var r) && r.interpolation != RigidbodyInterpolation.None) r.interpolation = RigidbodyInterpolation.None; }
+        // Held bodies read as standing still in the world, so LandingGear would roll the wheels and their noise at the ship's speed. Once
+        // it has read the deck, it is switched off; PreviewSettle carries its compression on.
+        void HoldDeckGear()
+        {
+            if (gears == null || gears.Length < 3) return;
+            deckGearHeld = true;
+            foreach (var g in gears)
+            {
+                if (g == null || !(g.station is Behaviour station) || !station) continue;
+                station.enabled = false;
+                foreach (var name in new[] { "tireNoiseSound", "tireSkidSound" }) if (Field(station, name)?.GetValue(station) is AudioSource sound && sound) sound.Stop();
+            }
+        }
+
+        internal void UpdateSpawnHold()
+        {
+            if (spawnHoldState == 2 || !Application.isPlaying || !aircraft) return;
+            if (spawnHoldStepAt == Time.fixedTime) return;   // once a step: SpawnRealign calls it first, FixedUpdate after
+            spawnHoldStepAt = Time.fixedTime;
+            if (spawnHoldState == 0)
+            {
+                if (!airframe) airframe = GetComponent<Rigidbody>();
+                bool authority = (ReadFlag(isServer, aircraft) || ReadFlag(hasAuthority, aircraft)) && !ReadFlag(remote, aircraft);
+                bool still = airframe && airframe.velocity.magnitude < SpawnHoldMaxSpeed;
+                bool gearDown = fold != null && compression != null && SpawnHoldStations() > 0 && Read(fold, FirstStation()) < .01f;
+                // a ship under way carries the spawn with it: no hold, but the root goes back on its sections' pose for the first steps
+                if (authority && !still && gearDown && spawnRealignSteps < SpawnHoldGroundSteps) { spawnRealignSteps++; RealignSpawnRoot(); return; }
+                if (!authority || !still || !gearDown) { spawnHoldState = 2; return; }
+                spawnHoldState = 1;
+                spawnHoldUntil = Time.fixedTime + SpawnHoldMaxSeconds;
+            }
+            RealignSpawnRoot();
+            int stations = SpawnHoldStations();
+            int grounded = 0;
+            for (int i = 0; i < gears.Length; i++)
+                if (gears[i] != null && !gears[i].lost && gears[i].station && Read(compression, gears[i].station) > .001f) grounded++;
+            spawnHoldGrounded = stations > 0 && grounded == stations ? spawnHoldGrounded + 1 : 0;
+            if (spawnHoldGrounded >= SpawnHoldGroundSteps) { ReleaseSpawnHold(); return; }
+            if (Time.fixedTime >= spawnHoldUntil)
+            {
+                ReleaseSpawnHold();
+                Debug.LogWarning($"[Buccaneer] spawn hold: {grounded} of {stations} gear on the ground after {SpawnHoldMaxSeconds:0} s; released.");
+                return;
+            }
+            HoldSpawnBody(airframe);
+            if (damageParts != null)
+                foreach (var p in damageParts) if (p && p.TryGetComponent<Rigidbody>(out var r)) HoldSpawnBody(r);
+            if (massParts != null)
+                foreach (var p in massParts) if (p && p.TryGetComponent<Rigidbody>(out var r)) HoldSpawnBody(r);
+        }
+
+        int SpawnHoldStations()
+        {
+            int n = 0;
+            if (gears != null)
+                for (int i = 0; i < gears.Length; i++) if (gears[i] != null && !gears[i].lost && gears[i].station) n++;
+            return n;
+        }
+
+        Component FirstStation()
+        {
+            for (int i = 0; i < gears.Length; i++) if (gears[i] != null && !gears[i].lost && gears[i].station) return gears[i].station;
+            return null;
+        }
+
+        void HoldSpawnBody(Rigidbody r)
+        {
+            if (!r || r.isKinematic) return;
+            r.velocity = Vector3.zero;
+            r.angularVelocity = Vector3.zero;
+            r.isKinematic = true;
+            spawnHeld.Add(r);
+        }
+
+        void ReleaseSpawnHold()
+        {
+            spawnHoldState = 2;
+            foreach (var r in spawnHeld)
+            {
+                if (!r) continue;
+                r.isKinematic = false;
+                r.velocity = Vector3.zero;
+                r.angularVelocity = Vector3.zero;
+            }
+            spawnHeld.Clear();
         }
 
         // 1.2.1 debris energy guard (pilot: crash pieces fly "ridiculously far/high compared to stock planes"). Our sections
@@ -3882,6 +4157,53 @@ namespace SuperBuccaneerS1A
             jetLeft = left; jetRight = right; lampHost = host; lampFollowers = followers;
         }
         static void Show(Renderer r, bool on) { if (r && r.enabled != on) r.enabled = on; }
+        // v.114 carrier-style AOA indexer (active only in cockpit view with landing gear down and airborne):
+        //   < 6.5 deg: amber (fast); 6.5-7.5: amber+green; 7.5-9.5: green (on-speed);
+        //   9.5-10.5: green+red; 10.5-13.5: red (slow); > 13.5: red flashing 4 Hz (stall warning).
+        [SerializeField] Renderer lampAoaFast, lampAoaOnSpeed, lampAoaSlow;
+        public const float AoaFastMax = 7.5f, AoaOnSpeedMin = 6.5f, AoaOnSpeedMax = 10.5f, AoaSlowMin = 9.5f, AoaStallFlash = 13.5f;
+        public const float AoaGearDownMax = .25f, AoaMinForwardSpeed = 22f, AoaFlashHz = 4f;
+        public void ConfigureAoaLamps(Renderer fast, Renderer onSpeed, Renderer slow)
+        {
+            lampAoaFast = fast; lampAoaOnSpeed = onSpeed; lampAoaSlow = slow;
+        }
+        public static void AoaIndexerBands(float aoaDeg, float time, out bool fast, out bool onSpeed, out bool slow)
+        {
+            fast = aoaDeg < AoaFastMax;
+            onSpeed = aoaDeg >= AoaOnSpeedMin && aoaDeg <= AoaOnSpeedMax;
+            slow = aoaDeg > AoaSlowMin && (aoaDeg <= AoaStallFlash || Mathf.FloorToInt(time * AoaFlashHz * 2f) % 2 == 0);
+        }
+        bool AnyWheelOnGround()
+        {
+            var list = gears;
+            if (list == null || groundHit == null) return false;
+            for (int i = 0; i < list.Length; i++)
+            {
+                var g = list[i];
+                if (g != null && !g.lost && g.station && FastRead.Value(groundHit, g.station, out RaycastHit hit) && hit.collider)
+                    return true;
+            }
+            return false;
+        }
+        void UpdateAoaIndexer(bool live, float retraction)
+        {
+            if (!lampAoaFast && !lampAoaOnSpeed && !lampAoaSlow) return;
+            bool active = live && !previewHeld && retraction < AoaGearDownMax && !AnyWheelOnGround();
+            if (active)
+            {
+                if (!airframe) airframe = GetComponent<Rigidbody>();
+                Vector3 vel = airframe ? airframe.velocity : Vector3.zero;
+                float fwd = Vector3.Dot(vel, transform.forward);
+                if (fwd > AoaMinForwardSpeed)
+                {
+                    float aoa = Mathf.Atan2(-Vector3.Dot(vel, transform.up), fwd) * Mathf.Rad2Deg;
+                    AoaIndexerBands(aoa, Time.time, out bool f, out bool o, out bool s);
+                    Show(lampAoaFast, f); Show(lampAoaOnSpeed, o); Show(lampAoaSlow, s);
+                    return;
+                }
+            }
+            Show(lampAoaFast, false); Show(lampAoaOnSpeed, false); Show(lampAoaSlow, false);
+        }
 
         // 0.11.8 (Blender v.30) accelerometer on the starboard coaming: the needle shows the normal load factor (G along the
         // aircraft's up axis, +1 in level flight), -3 to +9 G. The game's Aircraft.gForce is the magnitude of the kinematic
@@ -4059,7 +4381,7 @@ namespace SuperBuccaneerS1A
         }
         // 1.0.3: lampHost (the dash) is in cockpitRenderers, which Aircraft.SetCockpitRenderers switches on only in this
         // aircraft's own cockpit view; AI, remote aircraft and the hangar preview never have it on.
-        bool CockpitViewed => Application.isPlaying && lampHost && lampHost.enabled;
+        internal bool CockpitViewed => Application.isPlaying && lampHost && lampHost.enabled;
 
         // RWR (ported from SB-10 Evictor, replacing the unused HOOK lamp): hooks Aircraft.onRadarWarning.
         // Passive grey ping: quick blink (0.2 s); yellow detected ping: steady amber (1.0 s); red target lock:
@@ -4175,18 +4497,32 @@ namespace SuperBuccaneerS1A
             rwrTargetUntil = rwrLocks.Count > 0 ? until : Mathf.Min(rwrTargetUntil, Time.time);
         }
 
+        // Every SB-3 hears of its own locks; only the player's sounds, so only that one builds the source, and all share one clip.
+        static AudioClip rwrClip; bool rwrLocal; float rwrLocalNext;
         void UpdateRwrTone()
         {
             bool locked = Application.isPlaying && aircraft && Time.time < rwrTargetUntil;
             if (!locked) { if (rwrSource && rwrSource.isPlaying) rwrSource.Stop(); return; }
+            var asm = aircraft.GetType().Assembly;
+            const BindingFlags StaticAny = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
             if (!rwrLooked)
             {
                 rwrLooked = true;
-                var asm = aircraft.GetType().Assembly;
-                const BindingFlags StaticAny = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
                 rwrIsLocal = asm.GetType("GameManager")?.GetMethods(StaticAny).FirstOrDefault(m => m.Name == "IsLocalAircraft" && m.GetParameters().Length == 1);
+            }
+            if (rwrIsLocal == null) return;
+            if (Time.time >= rwrLocalNext)
+            {
+                rwrLocalNext = Time.time + .25f;
+                try { rwrLocal = rwrIsLocal.Invoke(null, new object[] { aircraft }) is bool b && b; }
+                catch { rwrLocal = false; }
+            }
+            if (!rwrLocal) { if (rwrSource && rwrSource.isPlaying) rwrSource.Stop(); return; }
+            if (!rwrSource)
+            {
                 rwrSource = gameObject.AddComponent<AudioSource>();
-                rwrSource.clip = CreateRwrLockTone();
+                if (!rwrClip) rwrClip = CreateRwrLockTone();
+                rwrSource.clip = rwrClip;
                 rwrSource.loop = true;
                 rwrSource.playOnAwake = false;
                 rwrSource.spatialBlend = 0f;
@@ -4201,12 +4537,7 @@ namespace SuperBuccaneerS1A
                             break;
                         }
             }
-            if (!rwrSource || rwrIsLocal == null) return;
-            bool local;
-            try { local = rwrIsLocal.Invoke(null, new object[] { aircraft }) is bool b && b; }
-            catch { local = false; }
-            if (local && !rwrSource.isPlaying) rwrSource.Play();
-            else if (!local && rwrSource.isPlaying) rwrSource.Stop();
+            if (!rwrSource.isPlaying) rwrSource.Play();
         }
 
         AudioClip CreateRwrLockTone()
@@ -4272,12 +4603,57 @@ namespace SuperBuccaneerS1A
                 bootingBound = true;
                 bootingField = Type.GetType("BootHandler, Assembly-CSharp", false)?.GetField("IsBooting", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
             }
-            if (bootingField == null || !(bootingField.GetValue(null) is bool booting) || !booting) return BootReady;
+            if (bootingField == null || !(bootingField.GetValue(null) is bool booting) || !booting) { bootStarted = bootOffSeen = false; bootSeenAt = missedSince = -1f; return BootReady; }
             ignitionField = ignitionField ?? FieldOf(aircraft.GetType(), "Ignition");
             bool ignition = ignitionField != null && ignitionField.GetValue(aircraft) is bool on && on;
-            if (!ignition) { ignitionSeen = false; return BootCold; }
+            if (bootSeenAt < 0f) bootSeenAt = Time.time;
+            if (!ignition) { bootOffSeen = true; if (!bootStarted) StartMissedThrottle(); ignitionSeen = false; return BootCold; }
+            // on a server someone else runs, the ignition the boot has just switched off still reads on until the server answers
+            if (!bootOffSeen && Time.time - bootSeenAt < BootOffWait) return BootCold;
+            bootStarted = true; missedSince = -1f;
             if (!ignitionSeen) { ignitionSeen = true; ignitionAt = Time.time; }
             return Time.time - ignitionAt < BootLampTestSeconds ? BootLampTest : BootStarting;
+        }
+
+        // Spawning with the throttle already above zero: the game raises PilotPlayerState.OnFirstThrottleUse once, at the first
+        // reading above zero, and never repeats it. The stock BootHandler listens from its Start; a reading in the spawn frame
+        // before that goes to nobody and the boot waits forever. That state is unmistakable: booting, the pilot's latch
+        // (hasUsedThrottle) set, and the ignition never on since the boot began (OnThrottleInit turns it on at once). Then the
+        // handler's own OnThrottleInit is called, as the event would have. Never again once the ignition has been on, so an engine
+        // switched off during the boot stays off. A client sees the ignition come on only after the server's answer, so there the
+        // state must hold for MissedHold: a second call would switch the engines off again.
+        const float BootOffWait = 3f, MissedHold = 2f; bool bootOffSeen; float bootSeenAt = -1f, missedSince = -1f;
+        bool bootStarted; float missedThrottleNext; Component bootHandler; FieldInfo bootPilotField, throttleLatchField;
+        void StartMissedThrottle()
+        {
+            if (Time.time < missedThrottleNext) return;
+            missedThrottleNext = Time.time + .25f;
+            try
+            {
+                if (!bootHandler) bootHandler = FindObjectOfType(bootingField.DeclaringType) as Component;
+                if (!bootHandler) return;
+                bootPilotField = bootPilotField ?? Field(bootHandler, "pilotState");
+                var state = bootPilotField?.GetValue(bootHandler); if (state == null) return;
+                throttleLatchField = throttleLatchField ?? FieldOf(state.GetType(), "hasUsedThrottle");
+                if (!(throttleLatchField?.GetValue(state) is bool used) || !used) { missedSince = -1f; return; }
+                if (missedSince < 0f) missedSince = Time.time;
+                if (!ReadFlag(isServer, aircraft) && Time.time - missedSince < MissedHold) return;
+                bootStarted = true;
+                bootHandler.GetType().GetMethod("OnThrottleInit", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.Invoke(bootHandler, new object[] { false });
+            }
+            catch (Exception e) { bootStarted = true; Debug.LogWarning("[Buccaneer] throttle start: " + e.Message); }
+        }
+        // For the idle screens' start-up (BootTerminal): seconds since the ignition came on, negative while cold, NaN when no boot runs.
+        internal float BootSeconds { get { int p = BootPhase(); return p == BootReady ? float.NaN : p == BootCold ? -1f : Time.time - ignitionAt; } }
+        // For the lower screens (SuperBuccaneerLowerScreens.cs).
+        internal float AirbrakeOpen { get; private set; }
+        internal float SeaAltitude => transform.position.y - LocalSeaY();
+        internal const int LegDown = 0, LegMoving = 1, LegUp = 2, LegLost = 3;
+        internal int GearLeg(int i)
+        {
+            var g = gears != null && i < gears.Length ? gears[i] : null;
+            if (g == null || g.lost || !g.station) return LegLost;
+            float up = Read(fold, g.station); return up <= .005f ? LegDown : up >= .995f ? LegUp : LegMoving;
         }
 
         // The phase for this frame; on the way back to ready the overhead strip and bay screen are redrawn at once.
@@ -4310,7 +4686,7 @@ namespace SuperBuccaneerS1A
             if (boot != BootReady)
             {
                 bool test = boot == BootLampTest;
-                foreach (var lamp in new[] { lampFlaps, lampBlc, lampBrake, lampFireL, lampFireR, lampHook }) Show(lamp, test);
+                foreach (var lamp in new[] { lampFlaps, lampBlc, lampBrake, lampFireL, lampFireR, lampHook, lampAoaFast, lampAoaOnSpeed, lampAoaSlow }) Show(lamp, test);
                 ShowBootCells(test);
                 if (powerNeedle) powerNeedle.localRotation = powerNeedleRest * Quaternion.AngleAxis((test ? .5f : -.5f) * 2f * powerNeedleSweep, powerNeedleAxis);
                 return;
@@ -4321,6 +4697,7 @@ namespace SuperBuccaneerS1A
             UpdateRwr(live);
             Show(lampFireL, live && FireLamp(jetLeft, ref fireArmedL));
             Show(lampFireR, live && FireLamp(jetRight, ref fireArmedR));
+            UpdateAoaIndexer(live, gearRetraction);
         }
 
         // 1.0.3 performance: SampleAnimation rebinds and writes every curve of a clip over the whole model, and it ran for the
@@ -4563,6 +4940,8 @@ namespace SuperBuccaneerS1A
         public const float VisualNearScreenHeight = .003f, RotorScreenHeight = .02f, VisualRadius = 16f;
         float visualHeight = 1f;
         bool visualNear = true;
+        internal bool VisualNear => visualNear;
+        public NozzleFlaps nozzleFlaps;   // 1.3.5 (S2.A v.115) the variable F-4 nozzle; the plume follows its exit
         int visualLayers;
         void UpdateVisualRelevance()
         {
@@ -4610,7 +4989,7 @@ namespace SuperBuccaneerS1A
             if (play) UpdateTailBrake(Time.deltaTime);
             UpdateBlc(flapAmount, play ? Time.deltaTime : 0f);
             UpdateRunwayFlaps(flapAmount, Time.deltaTime);
-            float brakeOpen = Read(open, brake);
+            float brakeOpen = Read(open, brake); AirbrakeOpen = brakeOpen;
             SampleTracks(retraction, brakeOpen, !play);   // 1.0.3: clips only when they move
             PoseHighLift(flapAmount);
             UpdateLamps(flapAmount, brakeOpen);
@@ -4647,8 +5026,8 @@ namespace SuperBuccaneerS1A
                 if (g.lost || !g.station || !g.suspension || !g.visibleWheel || !g.nativeWheel) continue;
                 if (debrisBodies.Count != 0 && (!g.visibleWheel.IsChildOf(transform) || !g.suspension.IsChildOf(transform))) continue;
                 if (!g.suspensionInClip) g.suspension.localPosition = g.suspensionRest;
-                float travel = Mathf.Clamp(Read(compression, g.station), 0, .40f);
-                if (travel > 0 && g.tireRadius > 0 && FastRead.Value(groundHit, g.station, out RaycastHit hit) && hit.collider)
+                float travel = Mathf.Clamp(Read(compression, g.station), 0, .60f);
+                if (travel > 0 && !deckGearHeld && g.tireRadius > 0 && FastRead.Value(groundHit, g.station, out RaycastHit hit) && hit.collider)
                 {
                     float normalTravel = Vector3.Dot(transform.up, hit.normal);
                     if (normalTravel > .5f)
@@ -4727,7 +5106,11 @@ namespace SuperBuccaneerS1A
                     // same glow (ReheatPipeGlowGain x its full-power level at the capped reheat level).
                     if (glowBlock == null) glowBlock = new MaterialPropertyBlock();
                     exhaustGlow[i].GetPropertyBlock(glowBlock);
-                    glowBlock.SetColor(EmissionColor, exhaustGlowColor * (exhaustGlowMax * (spool * spool + ReheatPipeGlowGain * reheat)));
+                    // 1.3.5 (A-55B): the reheat share is coloured blue at light-off to orange at full reheat.
+                    float hotShare = reheatHot != null && i < reheatHot.Length ? reheatHot[i] : 1f;
+                    var reheatColour = Color.Lerp(ReheatBlueFlame, ReheatOrangeFlame, hotShare);
+                    glowBlock.SetColor(EmissionColor, exhaustGlowColor * (exhaustGlowMax * spool * spool) +
+                                                      reheatColour * (exhaustGlowMax * ReheatPipeGlowGain * reheat));
                     exhaustGlow[i].SetPropertyBlock(glowBlock);
                 }
                 if (exhausts != null && i < exhausts.Length && exhausts[i])
@@ -4943,6 +5326,26 @@ namespace SuperBuccaneerS1A
                       $"needle {(powerNeedle ? "bound" : "MISSING")}, landing camera texture {(landingCamTexture ? landingCamTexture.width + "x" + landingCamTexture.height : "MISSING")}.");
         }
 
+        // for the master screen's damage picture: a section by the owner name of the damage panel's layout; hit points, NaN once it is gone
+        internal float AttachedMassNow => AttachedMass();
+        internal int DamageVersion => damageVersion;
+        internal int SectionIndex(string owner)
+        {
+            if (damageParts == null) return -1; if (owner == "Fuselage" && fuselageHitIndex >= 0) return fuselageHitIndex;
+            for (int i = 0; i < damageParts.Length; i++) if (damageParts[i] && damageParts[i].name == owner + " - Hit Hull") return i;
+            return -1;
+        }
+        internal float SectionHP(int i)
+        {
+            if (i < 0 || partHP == null || i >= partHP.Length) return 100f;
+            return !damageParts[i] || (sectionLost != null && i < sectionLost.Length && sectionLost[i]) ? float.NaN : partHP[i];
+        }
+
+        // for the readouts over the panels (SuperBuccaneerReadouts.cs): what UpdateOverhead last read
+        internal bool StripReady => lastBootPhase == BootReady && overheadBound; internal bool StripTest => lastBootPhase == BootLampTest;
+        internal bool JammerSelected => shownCmMode == 1; internal int FlaresNow => Mathf.Max(0, shownFlares); internal int LaserOnNow => Mathf.Max(0, shownLaserOn); internal int LaserMaxNow => Mathf.Max(0, shownLaserAvail);
+        internal string WeaponNow => shownWeaponName; internal int WeaponQtyNow => shownQty; internal UnityEngine.Object WeaponInfoNow { get; private set; }     // quantity int.MinValue: no weapon station
+
         void UpdateOverhead()
         {
             if (!CockpitViewed) { overheadViewed = false; return; }
@@ -4989,11 +5392,11 @@ namespace SuperBuccaneerS1A
                 if (refresh || avail != shownLaserAvail) { ShowNumber(ledLaserAvail, avail); shownLaserAvail = avail; }
 
                 object station = currentStation != null && weaponManagerC ? currentStation.GetValue(weaponManagerC) : null;
-                string name = ""; int qty = 0; bool any = station != null;
+                string name = ""; int qty = 0; bool any = station != null; if (!any) WeaponInfoNow = null;
                 if (any)
                 {
                     if (stationInfo == null) { stationInfo = FieldOf(station.GetType(), "WeaponInfo"); stationAmmo = FieldOf(station.GetType(), "Ammo"); }
-                    name = WeaponLabel(stationInfo?.GetValue(station) as UnityEngine.Object);
+                    WeaponInfoNow = stationInfo?.GetValue(station) as UnityEngine.Object; name = WeaponLabel(WeaponInfoNow);
                     qty = stationAmmo?.GetValue(station) is int a ? a : 0;
                 }
                 if (refresh || name != shownWeaponName)
@@ -5209,11 +5612,15 @@ namespace SuperBuccaneerS1A
             }
             var probe = sensorRadarPart ? sensorRadarPart : sensorCapsule;
             if (probe && sensorHP == null) sensorHP = Field(probe, "hitPoints");
-            bool bound = sensorRadar && sensorTargetCam && sensorCapsule;
+            // 2026-12-21 (pilot's log, "SB TEST DMG": every AI SB-3 bound "target camera MISSING"): 0.35 TargetCam.Initialize
+            // stops at Identity.HasAuthority, so a copy without authority (AI, other players) never makes the camera and has
+            // nothing to shut down. Only an authority copy waits for it.
+            bool camExpected = ReadFlag(hasAuthority, aircraft);
+            bool bound = sensorRadar && sensorCapsule && (sensorTargetCam || !camExpected);
             if (!bound && ++sensorTries < SensorBindTries) return;
             sensorsResolved = true;
             Debug.Log($"[Buccaneer] sensor failures bound: radar {(sensorRadar ? "on " + (sensorRadarPart ? sensorRadarPart.name : "NO PART") : "MISSING")} " +
-                      $"(fails at {RadarFailHP} HP or detached), target camera {(sensorTargetCam ? "found" : "MISSING")} " +
+                      $"(fails at {RadarFailHP} HP or detached), target camera {(sensorTargetCam ? "found" : camExpected ? "MISSING" : "none (no authority)")} " +
                       $"(fails at {TargetCamFailHP} HP of {(sensorCapsule ? sensorCapsule.name : "MISSING " + CapsuleHullName)}).");
         }
 

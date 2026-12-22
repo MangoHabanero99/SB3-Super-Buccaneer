@@ -27,14 +27,33 @@ namespace SuperBuccaneerS1A
         // Game 0.35: rebuild the SB-3's default loadout once Blueprinter has put it in the encyclopedia (GameCompat), which
         // happens after the plugins load. Checked every 2 s; once done, only a reloaded definition does any work.
         float nextLoadoutCheck;
-        bool loadoutFailed, hudFailed;
+        bool loadoutFailed, hudFailed, renamedFailed;
+
+        // 1.3.5: the SB-3 and the A-19 draw on one pool of airframes (SharedSupply)
+        float nextSupply;
+        bool supplyFailed; int supplyErrors;
 
         void Update()
         {
-            if (loadoutFailed || UnityEngine.Time.unscaledTime < nextLoadoutCheck) return;
+            if (!supplyFailed && UnityEngine.Time.unscaledTime >= nextSupply)
+            {
+                nextSupply = UnityEngine.Time.unscaledTime + SharedSupply.Every;
+                try { SharedSupply.Step(); supplyErrors = 0; }
+                catch (System.Exception e) when (++supplyErrors < 5) { nextSupply = UnityEngine.Time.unscaledTime + 5f; }     // a mission closing under it: tried again
+                catch (System.Exception e) { supplyFailed = true; Logger.LogWarning("Super Buccaneer shared A-19 stock stopped: " + (e.InnerException ?? e).Message); }
+            }
+            if (UnityEngine.Time.unscaledTime < nextLoadoutCheck) return;
             nextLoadoutCheck = UnityEngine.Time.unscaledTime + 2f;
-            try { GameCompat.ApplyDefaultLoadout(); }
-            catch (System.Exception e) { loadoutFailed = true; Logger.LogWarning("Super Buccaneer 0.35 default loadout failed: " + e.Message); }
+            if (!loadoutFailed)
+            {
+                try { GameCompat.ApplyDefaultLoadout(); }
+                catch (System.Exception e) { loadoutFailed = true; Logger.LogWarning("Super Buccaneer 0.35 default loadout failed: " + e.Message); }
+            }
+            if (!renamedFailed)
+            {
+                try { GameCompat.FillRenamedAssets(); }
+                catch (System.Exception e) { renamedFailed = true; Logger.LogWarning("Super Buccaneer 0.35 hit sound and 57mm impact effects failed: " + e.Message); }
+            }
             if (!hudFailed)
             {
                 try { GameCompat.FillPhysicalHudExtras(); }

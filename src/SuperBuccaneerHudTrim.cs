@@ -14,15 +14,12 @@ namespace SuperBuccaneerS1A
 {
     internal sealed class HudTrim
     {
-        // stock HUD apps the cockpit panels replace (type full names, 0.35)
-        public static readonly string[] Hidden =
-        {
-            "WeaponCMStatus",                                           // weapon, ammo, flares and jammer charge (flat HUD)
-            "WeaponIndicator",                                          // weapon and ammo (flat HUD)
-            "CountermeasureIndicator",                                  // FLARE / JAMMER readout (flat HUD)
-            "NuclearOption.PhysicalHUD.PhysicalWeaponIndicator",        // weapon and ammo (physical HUD)
-            "NuclearOption.PhysicalHUD.PhysicalCounterMeasureIndicator",// FLARE / JAMMER readout (physical HUD)
-        };
+        // stock HUD apps the cockpit panels replace (type full names, 0.35). Empty since 2026-12-20 (pilot: "add Flares/jammer
+        // and weapon select back on the HUD"): the flat and physical HUD keep every stock readout. To hide one again, add its
+        // line back; the 1.3.3 set was
+        //   "WeaponCMStatus", "WeaponIndicator", "CountermeasureIndicator",
+        //   "NuclearOption.PhysicalHUD.PhysicalWeaponIndicator", "NuclearOption.PhysicalHUD.PhysicalCounterMeasureIndicator".
+        public static readonly string[] Hidden = { };
         static readonly string[] Managers = { "HUDAppManager", "NuclearOption.PhysicalHUD.PhysicalHUDAppManager" };
         const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
 
@@ -52,7 +49,7 @@ namespace SuperBuccaneerS1A
 
         public void Update(Component aircraft)
         {
-            if (failed || !aircraft) return;
+            if (failed || !aircraft || Hidden.Length == 0) return;   // nothing to hide: no binding, no spawn line, no per-frame work
             try
             {
                 if (!bound) Bind(aircraft);

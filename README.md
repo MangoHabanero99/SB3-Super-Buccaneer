@@ -2,7 +2,7 @@
 
 A Blueprinter aircraft mod for **Nuclear Option**: the SB-3 Super Buccaneer, a transonic, low-level strike jet.
 
-> The SB-3 Super Buccaneer is a transonic, low-level strike aircraft developed by MH Industries to address the need for a fast dedicated air to ground attacker that could operate from frontline airbases. Upgraded twin afterburning Speys provide extra thrust, while a digital cockpit and flexible weapons loadout make it equally efficient at striking inland targets or hunting ships along the coast. MH Industries prioritized payload delivery over VTOL capabilities that are demanded from modern day naval jets, leaving the jet stuck on dry land now that it can’t launch from modern carriers.
+> The SB-3 Super Buccaneer is a transonic, low-level strike aircraft developed by MH Industries to address the need for a fast dedicated air to ground attacker that could operate from frontline airbases. MH Industries prioritized payload delivery over VTOL capabilities that are demanded from modern day naval jets, which at first left the jet stuck on dry land. Strengthened landing gear and a tail hook have since adapted it to fly from the ramp and arrestor cables of the Hyperion Class Carrier.
 
 ## AI disclaimer
 
@@ -36,23 +36,29 @@ To update, replace the old `SB-3_Super_Buccaneer_<version>.dll` with the new one
 The single DLL holds the aircraft's code and its Blueprinter package. Blueprinter finds the package inside the DLL when the game loads. Check `BepInEx\LogOutput.log` or `Player.log` for:
 
 ```
-Super Buccaneer S.1A 1.3.4: runtime loaded, package SuperBuccaneerS1A_1.3.4.nobp embedded.
+Super Buccaneer S.1A 1.3.5: runtime loaded, package SuperBuccaneerS1A_1.3.5.nobp embedded.
 ```
 
 ## What's in it
 
-- **Weapons:** a rotating internal bomb bay and six wing pylons with standardised racks. The bay can also carry a 57mm cannon (150 rounds). The *AGR-50 Heart Piercer*, a six-round silo of fast laser-guided rockets, goes on the inner and middle pylons. The *SB-3 Pave Spike* laser designator pod can go on either outer pylon; each pod adds one laser target (2 without pods, up to 4 with two) and raises ground spotting range to 15 km.
+- **Weapons:** a rotating internal bomb bay and six wing pylons with standardised racks. The bay can also carry a 57mm cannon (150 rounds). The *AGR-50 Heart Piercer*, a six-round silo of fast laser-guided rockets, goes on the inner and middle pylons. The *SB-3 Pave Spike* laser designator pod can go on either outer pylon; each pod adds one laser target (2 without pods, up to 4 with two) and raises laser designation and ground spotting range to 20 km, the full range of the AGR-50.
 - **Damage:** the airframe breaks up into 29 sections. Each section's skin shows stock-style damage (holes, tears and soot) that grows with its damage stage, the refuel probe can snap off, and wing roots and outer wings can fail from overstress.
-- **Engines:** twin Spey turbofans with reheat plumes, and blown flaps (BLC) for short takeoffs.
-- **Cockpit:** a digital cockpit with a bomb-bay camera, a radar display (RADAR DMG once the radar is hit), an overhead LED stores and laser display, MSL missile-warning panels, an RWR lamp with a lock tone and engine fire lamps.
+- **Engines:** twin Spey turbofans with variable nozzles that open for afterburner, reheat plumes that shift from blue to amber, and blown flaps (BLC) for short takeoffs.
+- **Cockpit:** sharp digital screens whose green follows your HUD colour, with a start-up sequence.
+  - Main screen: radar, fuel, throttle (0-100%, MIL, AB), heat, a damage picture of all 29 sections, the stores on every station, and thrust and RPM for each engine.
+  - Lower screens: an airframe page (control surfaces, nozzles, airbrake, landing gear), a navball, and a flight telemetry page.
+  - Canopy frame: weapon and ammo, flares or jammer power, and laser readouts.
+  - Bay screen: a bomb-bay camera that comes on when the bay is used.
+  - Warnings: MSL missile-warning panels, an RWR lamp with a lock tone, and engine fire lamps. The screens turn blue when the nose breaks off.
 - **Fuel:** 6,000 kg internal.
 - **Lights and markings:** green formation light strips like the stock jets' (lit with the gear down or by the nav-light key), static dischargers, and service stencils on every livery.
 - **Liveries:** twelve, picked at random like the stock aircraft's.
   - PALA: Digital Navy, Black, Desert Stripe, Night Fighter.
   - BDF: Grey/Green Camouflage, Navy Camouflage, Night Fighter, Desert Digital.
   - Both factions: Pink Digital, Tiger Stripe, Alpine Splinter, Woodland Stalker.
-- **AI:** AI pilots fly the game's own AI, like stock aircraft.
-- **Land-based only:** spawns from hangars, revetments and shelters. No carrier spawn and no tail hook.
+- **AI:** AI pilots fly the SB-3 fast and low, about 30 m over the ground on the way to and from targets, and climb when an attack needs height. The game's own AI still picks targets and weapons, and flies takeoff and landing.
+- **Bases:** spawns from hangars, revetments, shelters and the deck of the Hyperion Class Carrier. It takes off from the ramp and lands on the arrestor cables with its tail hook, which is fitted by default and takes the livery's colour.
+- **Shared stock:** the SB-3 and the A-19 Brawler draw on one pool of airframes, so A-19 factories supply both.
 
 ## Building from source
 
@@ -64,6 +70,7 @@ The DLL's code is all in [`src`](src). [`BUILDING.md`](BUILDING.md) explains how
 - Runs on [BepInEx](https://github.com/BepInEx/BepInEx).
 - Nuclear Option is by Shockfront Studios. This mod is not affiliated with or endorsed by Shockfront Studios.
 - **Takeoff music:** "Prelude in C Major," composed by Johann Sebastian Bach. Metal arrangement and recording by **David KBD**, from [*Concerto Vol. 2: Classical Music Turned to METAL Assets Pack*](https://davidkbd.itch.io/concerto-vol2-classical-music-turned-to-metal-assets-pack). Licensed under [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/). Changes: a fade-out added from 1:52.000 to the end (1:57.429); arrangement and tempo unchanged; re-encoded as Ogg Vorbis. The same credit is embedded in the release DLL as `CREDITS.txt`.
+- **Telemetry screen lettering:** drawn from the Cascadia Mono typeface, Copyright (c) 2019 - Present, Microsoft Corporation, under the [SIL Open Font License 1.1](https://openfontlicense.org). Only a rasterised glyph sheet ships, not the font; the sheet stays under that licence.
 - **AGR-50 launch sounds:** original, synthesised for this mod (no third-party or game audio).
 
 ## Usage rights
@@ -74,4 +81,4 @@ The DLL's code is all in [`src`](src). [`BUILDING.md`](BUILDING.md) explains how
 
 **Takeoff music.** The takeoff music inside the release DLL is not covered by the reservation above. It is David KBD's recording, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (see Credits).
 
-**Game content.** Nuclear Option and its assets belong to Shockfront Studios. All game content the mod uses (materials, textures, shaders, the pilots and the ejection seats) is loaded from your own copy of the game through Blueprinter, not shipped.
+**Game content.** Nuclear Option and its assets belong to Shockfront Studios. All game content the mod uses (materials, textures, shaders, the pilots, the ejection seats and the tail hook) is loaded from your own copy of the game through Blueprinter, not shipped.

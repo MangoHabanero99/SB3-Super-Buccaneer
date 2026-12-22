@@ -8,6 +8,12 @@ Changes: a fade-out was added from 1:52.000 to the end (1:57.429); the arrangeme
 re-encoded as Ogg Vorbis, and again by Unity for the game package.
 This recording is not covered by the mod's "all rights reserved" terms for its aircraft art; it stays under CC BY 4.0.
 
+Telemetry screen lettering - drawn from the Cascadia Mono typeface (bold), Copyright (c) 2019 - Present, Microsoft Corporation,
+with Reserved Font Name Cascadia Code. Licensed under the SIL Open Font License, Version 1.1 (https://openfontlicense.org).
+The mod ships only a rasterised glyph sheet (BuccaneerTelemetryGlyphs.png, drawn by
+build-scripts-0.3.3/evictor/draw_a55b_telemetry_glyphs.ps1), not the font itself. The sheet stays under the OFL and is not
+covered by the mod's "all rights reserved" terms for its aircraft art.
+
 AGR-50 Heart Piercer launch sounds (the "phtunk" and the motor bark) - original, synthesised for this mod from noise and
 sine tones by build-scripts-0.3.3/agr50_sounds.py; no third-party or game audio.
 

@@ -17,6 +17,13 @@
 // above 0; the radar has 0) is raised to at least SpotRangeMetres. The detectors are counted, so two pods raise once, and the
 // last pod to go puts the old value back unless the game changed it meanwhile. Magnification is unchanged (SB-3 2), so
 // structures and ships (visibleRange 10 km and more) are seen out to 15 km, tanks (6.5 km) to 13 km.
+//
+// 2026-12-19 (pilot: the AGR-50 description must say an SB-3 Pave Spike on an outer pylon gives its full 20 km; asked, "Pod gives
+// 20 km"): spotting goes to 20 km, and the aircraft's LaserDesignator.range (15 km) to LaserRangeMetres (20 km), counted per
+// designator like the detectors. Ported back from the A-55B's copy (A55BLaserPod) at the same time: on 0.35, where
+// Aircraft.targetDetectors is gone, every TargetDetector on the aircraft is raised; the aircraft is found through the pod's
+// section UnitPart.parentUnit (a section with its own body leaves the root's hierarchy at spawn, so the hierarchy check made the
+// pod count as lost), and the pod counts as lost only when that part detaches or belongs to another unit.
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -29,7 +36,39 @@ namespace SuperBuccaneerS1A
     {
         // Serialized: primitives only (no custom serializable classes on runtime components, AGENTS 0.11.15).
         public int targetsPerPod = 1;
-        public const float SpotRangeMetres = 15000f;   // visual spotting radius while a pod is carried (not serialized)
+        public const float SpotRangeMetres = 20000f;   // visual spotting radius while a pod is carried (not serialized)
+        public const float LaserRangeMetres = 20000f;  // laser designation range while a pod is carried
+
+        static readonly Dictionary<Component, float> laserBase = new Dictionary<Component, float>();
+        static readonly Dictionary<Component, int> laserUsers = new Dictionary<Component, int>();
+        FieldInfo laserRange; Component rangeOn;   // the designator this pod raised (null: not raised)
+
+        void RaiseLaserRange()
+        {
+            if (rangeOn || !designator) return;
+            laserRange ??= Up(designator.GetType(), "range");
+            if (laserRange == null || laserRange.FieldType != typeof(float)) return;
+            float now = (float)laserRange.GetValue(designator);
+            if (!laserUsers.TryGetValue(designator, out int users) || users <= 0) { laserBase[designator] = now; users = 0; }
+            laserUsers[designator] = users + 1; rangeOn = designator;
+            if (now < LaserRangeMetres) laserRange.SetValue(designator, LaserRangeMetres);
+        }
+
+        void LowerLaserRange()
+        {
+            var d = rangeOn; rangeOn = null;
+            if ((object)d == null || !laserUsers.TryGetValue(d, out int users)) return;
+            if (--users > 0) { laserUsers[d] = users; return; }
+            laserUsers.Remove(d);
+            if (laserBase.TryGetValue(d, out float before) && d && laserRange != null && Mathf.Approximately((float)laserRange.GetValue(d), Mathf.Max(before, LaserRangeMetres))) laserRange.SetValue(d, before);
+            laserBase.Remove(d);
+        }
+
+        static FieldInfo Up(Type t, string n)
+        {
+            for (var x = t; x != null; x = x.BaseType) { var f = x.GetField(n, Any | BindingFlags.DeclaredOnly); if (f != null) return f; }
+            return null;
+        }
 
         static readonly Dictionary<Component, float> spotBase = new Dictionary<Component, float>();
         static readonly Dictionary<Component, int> spotUsers = new Dictionary<Component, int>();
@@ -54,6 +93,10 @@ namespace SuperBuccaneerS1A
             if (t.GetField("targetDetectors", Any)?.GetValue(aircraft) is IEnumerable all)
                 foreach (var d in all)
                     if (d is Component c && c && !found.Contains(c)) found.Add(c);
+            // 0.35 dropped Aircraft.targetDetectors: take every TargetDetector on the aircraft (RaiseSpotting skips those without a visual range)
+            if (t.GetField("targetDetectors", Any) == null)
+                foreach (var c in aircraft.GetComponentsInChildren<Component>(true))
+                    if (c && c.GetType().Name == "TargetDetector" && !found.Contains(c)) found.Add(c);
             return found;
         }
 
@@ -121,9 +164,10 @@ namespace SuperBuccaneerS1A
 
         bool Bind()
         {
+            if (!part) { part = Ancestor(transform.parent, "UnitPart"); isDetached = part ? part.GetType().GetMethod("IsDetached", Any, null, Type.EmptyTypes, null) : null; }
+            if (!aircraft && part && Up(part.GetType(), "parentUnit")?.GetValue(part) is Component u && u && Is(u.GetType(), "Aircraft")) aircraft = u;
             if (!aircraft) aircraft = Ancestor(transform.parent, "Aircraft");
             if (!aircraft) return false;
-            if (!part) { part = Ancestor(transform.parent, "UnitPart"); isDetached = part ? part.GetType().GetMethod("IsDetached", Any, null, Type.EmptyTypes, null) : null; }
             if (!designator)
             {
                 designator = aircraft.GetType().GetMethod("GetLaserDesignator", Any, null, Type.EmptyTypes, null)?.Invoke(aircraft, null) as Component;
@@ -134,8 +178,10 @@ namespace SuperBuccaneerS1A
 
         bool Detached()
         {
-            if (!aircraft || !transform.IsChildOf(aircraft.transform)) return true;
-            return part && isDetached != null && isDetached.Invoke(part, null) is bool d && d;
+            if (!aircraft) return true;
+            if (!part) return !transform.IsChildOf(aircraft.transform);
+            if (Up(part.GetType(), "parentUnit")?.GetValue(part) is Component u && u != aircraft) return true;
+            return isDetached != null && isDetached.Invoke(part, null) is bool d && d;
         }
 
         void Change(int delta)
@@ -156,17 +202,20 @@ namespace SuperBuccaneerS1A
                 {
                     if (!Bind())
                     {
-                        if (!logged && Time.time > 10f) { logged = true; Debug.LogWarning($"[Buccaneer] laser pod: no aircraft or laser designator above {name}; it adds nothing."); }
+                        // (no aircraft above it: a loadout-menu preview; only a pod on an aircraft that has no designator is reported)
+                        if (!logged && aircraft && Time.time > 10f) { logged = true; Debug.LogWarning($"[Buccaneer] laser pod: no aircraft or laser designator above {name}; it adds nothing."); }
                         return;
                     }
                     if (Detached()) { lost = true; return; }
                     Change(targetsPerPod);
+                    RaiseLaserRange();
                     RaiseSpotting();
                 }
                 else if (Detached())
                 {
                     lost = true;
                     Change(-added);
+                    LowerLaserRange();
                     LowerSpotting();
                 }
                 else if (spotting == null && spotTries++ < 20) RaiseSpotting();   // detectors not set up at the first try (10 s at most)
@@ -182,6 +231,7 @@ namespace SuperBuccaneerS1A
         void OnDisable()
         {
             try { if (added != 0) Change(-added); } catch (Exception) { }
+            try { LowerLaserRange(); } catch (Exception) { rangeOn = null; }
             try { LowerSpotting(); } catch (Exception) { spotting = null; }
             added = 0;
         }

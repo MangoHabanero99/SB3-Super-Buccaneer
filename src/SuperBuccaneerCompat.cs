@@ -476,7 +476,7 @@ namespace SuperBuccaneerS1A
         // were tuned for those maps; the listed properties stay ours (the canopy crack is driven per pane at runtime).
         static readonly (string shader, string[] keep)[] FillFromStockShaders =
         {
-            ("canopy_int", new[] { "_Cracks_Tiling", "_Cracked_Amount" }),
+            ("canopy_int", new[] { "_Cracks_Tiling", "_Cracked_Amount", "_Grime_Tiling" }),     // our panes' UV0 has its own density
         };
 
         public static void FillStockTextures(Component aircraft)
@@ -537,6 +537,7 @@ namespace SuperBuccaneerS1A
             ("Middle Wing Pylons", "SuperBuccaneer_Rocket2_4Podx3"),
             ("Outer Left Wing Pylon", "SuperBuccaneer_AGM1_double"),
             ("Outer Right Wing Pylon", "SuperBuccaneer_AGM1_double"),
+            ("Tail Hook", "SuperBuccaneer_TailHook"),
         };
         static UnityEngine.Object loadoutDoneFor;
 
@@ -647,6 +648,49 @@ namespace SuperBuccaneerS1A
                 return true;
             }
             return false;
+        }
+
+        // ---- Stock assets 0.35 renamed (2026-12-21 ship review) ----
+        // Blueprinter finds stock assets by name. 0.35 has no "bulletImpact1" (UnitPart.hitSound: a bullet hit on the SB-3 made no
+        // sound), and split the 57mm gun's "cannonHit_50mm_dusty" / "ShellSplash_1kg" into dirt, concrete, armour and water effects
+        // (the bay gun's shells hit the ground and the sea without a trace). The empty fields of our prefabs take the values the stock
+        // jets' parts and the stock gun of the same mount have now, once, before anything spawns. Polled by the plugin.
+        static readonly (string ours, string stock)[] GunMounts = { ("SuperBuccaneer_gun_57mm_pod", "gun_57mm_pod") };
+        static readonly string[] ImpactEffects = { "impactEffectGround", "impactEffectConcrete", "impactEffectArmor", "impactEffectWater" };
+        static UnityEngine.Object renamedDoneFor; static int renamedTries;
+
+        /// <summary>True when nothing is left to do.</summary>
+        public static bool FillRenamedAssets()
+        {
+            if (renamedDoneFor) return true;
+            var encyclopedia = Type.GetType("Encyclopedia, Assembly-CSharp", false); if (encyclopedia == null) return false;
+            var instance = encyclopedia.GetProperty("i", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(null, null);
+            var aircraft = Get<System.Collections.IEnumerable>(instance, "aircraft"); var mounts = Get<System.Collections.IEnumerable>(instance, "weaponMounts"); if (aircraft == null || mounts == null) return false;
+            var asm = encyclopedia.Assembly; Type part = asm.GetType("UnitPart", true), gun = asm.GetType("Gun", true);
+            GameObject ours = null; AudioClip hit = null;
+            foreach (var definition in aircraft)
+            {
+                var prefab = Get<GameObject>(definition, "unitPrefab"); if (!prefab) continue;
+                if (Get<string>(definition, "jsonKey") == JsonKey) { ours = prefab; continue; }
+                if (!hit) foreach (var p in prefab.GetComponentsInChildren(part, true)) { var clip = Get<AudioClip>(p, "hitSound"); if (clip && clip.name == "bulletImpact_interior") { hit = clip; break; } }     // most stock parts; the cockpits have their own
+            }
+            if (!ours) return false;                                     // Blueprinter has not added the SB-3 yet
+            if (++renamedTries > 30) throw new Exception("no stock ones found");     // a minute later still nothing: renamed again
+            if (!hit) return false;
+            foreach (var p in ours.GetComponentsInChildren(part, true)) if (!Get<AudioClip>(p, "hitSound")) Set(p, "hitSound", hit);
+            foreach (var (mine, stock) in GunMounts)
+            {
+                GameObject to = null, from = null;
+                foreach (var m in mounts)
+                {
+                    if (!(m is UnityEngine.Object mount) || !mount) continue;
+                    if (mount.name == mine) to = Get<GameObject>(m, "prefab"); else if (mount.name == stock) from = Get<GameObject>(m, "prefab");
+                }
+                if (!to || !from) return false;
+                var source = from.GetComponentInChildren(gun, true);
+                foreach (var g in to.GetComponentsInChildren(gun, true)) foreach (var effect in ImpactEffects) if (!Get<GameObject>(g, effect)) Set(g, effect, Get<GameObject>(source, effect));
+            }
+            renamedDoneFor = ours; return true;
         }
 
         // ---- Camera output textures (Unity 6) ----
