@@ -9,6 +9,8 @@
 //  - The trap. The cable pulls at the hook's tip, about 2 m under the centre of mass, with 5 G at 350 km/h. That threw the nose down at 70
 //    to 90 deg/s, the nose leg went past its travel and broke, and the nose struck the deck (SuperBuccaneerTrapProbe). While hooked, Relief
 //    of that nose-down moment is taken off, as if the shank pulled nearer the centre of mass. The braking itself is the game's.
+//  - A lost tail. The hook's hardpoint is on the core, because the cable has to pull there, so with the aft fuselage gone the hook hung in the
+//    air behind the stump (pilot, 2026-12-23: "tailhook stays on when tail is broken off, fix"). TailLost puts it on that section's debris.
 // The hook comes down on every copy, as by the game's rule, so that other players see it; the torque is only where the aircraft is
 // simulated. Added to every SB-3 by Systems.Start; nothing serialized.
 using System;
@@ -25,6 +27,8 @@ namespace SuperBuccaneerS1A
         const BindingFlags Any = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
 
         internal Systems systems; internal Component aircraft; internal Rigidbody body;
+        public const string TailSection = "Aft fuselage section";      // the hook hangs under it
+        Transform store; Vector3 restPos; Quaternion restRot; bool haveRest;      // the hook's store and its place on the tail section
         Component hook; Transform tip; bool failed, held; float nextLook, nextFind; Vector3 before; bool haveBefore;
         static Type hookType; static FieldInfo fDeployed, fAmount, fHooked, fTip, fGear, fAlt, fSpeed, fRemote, fHud, fHudAircraft, fReport; static MethodInfo report;
 
@@ -68,7 +72,7 @@ namespace SuperBuccaneerS1A
             {
                 haveBefore = held = false; if (Time.time < nextFind) return; nextFind = Time.time + 1f;
                 hook = GetComponentInChildren(hookType, true); if (!hook) return;      // none fitted
-                tip = fTip.GetValue(hook) as Transform;
+                tip = fTip.GetValue(hook) as Transform; FindStore(); if (TailLost()) return;
             }
             if (held) Hold();
             if (FastRead.Bool(fHooked, hook) && tip && !body.isKinematic)
@@ -91,6 +95,26 @@ namespace SuperBuccaneerS1A
             if (FastRead.Bool(fHooked, hook)) return;
             if (speed > RaiseAbove || !FastRead.Bool(fGear, aircraft)) { held = false; Say("Tail Hook Retracted"); return; }
             FastWrite.Float(fAmount, hook, Mathf.Min(1f, FastRead.Float(fAmount, hook, 0f) + Time.fixedDeltaTime)); ((Behaviour)hook).enabled = true;
+        }
+        // the store's root (what hangs on the hardpoint node, itself a child of the aircraft) and where it sits on the tail section
+        void FindStore()
+        {
+            store = hook.transform; while (store.parent && store.parent != transform && store.parent.parent != transform) store = store.parent;
+            int i = systems.SectionIndex(TailSection); var tail = systems.SectionVisual(i); haveRest = tail && !systems.SectionLost(i); if (!haveRest) return;
+            restPos = tail.InverseTransformPoint(store.position); restRot = Quaternion.Inverse(tail.rotation) * store.rotation;
+        }
+        /// <summary>Once the tail section has gone the hook goes with it, as it stands, and stops working. True when it has left. Called by
+        /// Systems when a section is adopted as debris.</summary>
+        internal bool TailLost()
+        {
+            if (!hook || !store || !systems) return false; int i = systems.SectionIndex(TailSection); if (!systems.SectionLost(i)) return false;
+            var tail = systems.SectionVisual(i); var debris = tail ? tail.GetComponentInParent<Rigidbody>() : null; held = haveBefore = false;
+            if (debris && debris != body) Ride(store, tail, debris.transform, haveRest, restPos, restRot); else store.gameObject.SetActive(false);      // no debris left to ride on
+            fHooked.SetValue(hook, false); Destroy(hook); hook = null; tip = null; store = null; return true;      // the cable lets go of a hook that is gone
+        }
+        public static void Ride(Transform store, Transform tail, Transform debris, bool haveRest, Vector3 restPos, Quaternion restRot)
+        {
+            store.SetParent(debris, true); if (haveRest) { store.position = tail.TransformPoint(restPos); store.rotation = tail.rotation * restRot; }
         }
         void Say(string text)
         {

@@ -949,6 +949,10 @@ namespace SuperBuccaneerS1A
                 }
                 if (debrisMass > 0f) debris.mass = debrisMass;
             }
+            // 1.3.7: the tail hook leaves with the aft fuselage. Before the collider pairs below, so its own are among them.
+            if (hookAssist)
+                try { hookAssist.TailLost(); }
+                catch (Exception e) { Debug.LogWarning("[Buccaneer] tail hook left behind by the tail: " + (e.InnerException ?? e).Message); }
 
             for (int i = 0; i < gears.Length; i++)
                 if (gears[i].visibleWheel && gears[i].visibleWheel.IsChildOf(debris.transform)) StopLostGear(i);
@@ -5354,6 +5358,8 @@ namespace SuperBuccaneerS1A
             for (int i = 0; i < damageParts.Length; i++) if (damageParts[i] && damageParts[i].name == owner + " - Hit Hull") return i;
             return -1;
         }
+        internal bool SectionLost(int i) => i >= 0 && sectionLost != null && i < sectionLost.Length && sectionLost[i];
+        internal Transform SectionVisual(int i) => i >= 0 && breakawayRoots != null && i < breakawayRoots.Length ? breakawayRoots[i] : null;
         internal float SectionHP(int i)
         {
             if (i < 0 || partHP == null || i >= partHP.Length) return 100f;
@@ -5643,7 +5649,7 @@ namespace SuperBuccaneerS1A
                       $"(fails at {TargetCamFailHP} HP of {(sensorCapsule ? sensorCapsule.name : "MISSING " + CapsuleHullName)}).");
         }
 
-        bool SectionGone(Component part)
+        internal bool SectionGone(Component part)
         {
             if (!part) return true;
             if (PartDetached(part)) return true;

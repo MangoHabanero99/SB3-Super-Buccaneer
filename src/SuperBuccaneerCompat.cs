@@ -693,6 +693,37 @@ namespace SuperBuccaneerS1A
             renamedDoneFor = ours; return true;
         }
 
+        // ---- The game's shaders on materials only a script points at (2026-12-23) ----
+        // Blueprinter swaps the game's shader into a prefab's materials through its renderers alone. The screen pages' line and text
+        // materials and the POWER title are only in fields of our scripts, so they kept the editor's copy of the shader; on the A-55B
+        // such pages were missing at dawn. Once a session, on the prefab's shared materials. Polled by the plugin.
+        static UnityEngine.Object shadersDoneFor;
+        /// <summary>True when nothing is left to do.</summary>
+        public static bool UseGameShaders()
+        {
+            if (shadersDoneFor) return true;
+            var encyclopedia = Type.GetType("Encyclopedia, Assembly-CSharp", false);
+            var instance = encyclopedia?.GetProperty("i", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(null, null);
+            var aircraft = Get<System.Collections.IEnumerable>(instance, "aircraft"); if (aircraft == null) return false;
+            GameObject ours = null; foreach (var definition in aircraft) if (Get<string>(definition, "jsonKey") == JsonKey) ours = Get<GameObject>(definition, "unitPrefab");
+            if (!ours) return false;
+            foreach (var c in ours.GetComponentsInChildren<MonoBehaviour>(true))
+            {
+                if (!c || c.GetType().Assembly != typeof(GameCompat).Assembly) continue;
+                foreach (var f in c.GetType().GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+                    if (f.FieldType == typeof(Material)) GameShader(f.GetValue(c) as Material);
+                    else if (f.FieldType == typeof(Material[]) && f.GetValue(c) is Material[] all) foreach (var m in all) GameShader(m);
+            }
+            shadersDoneFor = ours; return true;
+        }
+        static void GameShader(Material m)
+        {
+            if (!m || !m.shader) return;
+            var game = Shader.Find(m.shader.name); if (!game || game == m.shader) return;
+            var keywords = m.shaderKeywords; int queue = m.rawRenderQueue; var glow = m.globalIlluminationFlags; bool instancing = m.enableInstancing, both = m.doubleSidedGI;
+            m.shader = game; m.shaderKeywords = keywords; m.renderQueue = queue; m.globalIlluminationFlags = glow; m.enableInstancing = instancing; m.doubleSidedGI = both;
+        }
+
         // ---- Camera output textures (Unity 6) ----
         // The render graph refuses a camera output texture without a depth buffer ("the output Render Texture must have a
         // depth buffer", once a frame with a stack trace: the bay-camera lag spike). The SB-3's camera textures are bundle

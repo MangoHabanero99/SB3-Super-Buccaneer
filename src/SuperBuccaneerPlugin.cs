@@ -33,7 +33,7 @@ namespace SuperBuccaneerS1A
         // Game 0.35: rebuild the SB-3's default loadout once Blueprinter has put it in the encyclopedia (GameCompat), which
         // happens after the plugins load. Checked every 2 s; once done, only a reloaded definition does any work.
         float nextLoadoutCheck;
-        bool loadoutFailed, hudFailed, renamedFailed;
+        bool loadoutFailed, hudFailed, renamedFailed, shadersFailed;
 
         // 1.3.5: the SB-3 and the A-19 draw on one pool of airframes (SharedSupply)
         float nextSupply;
@@ -60,6 +60,11 @@ namespace SuperBuccaneerS1A
             {
                 try { GameCompat.FillRenamedAssets(); }
                 catch (System.Exception e) { renamedFailed = true; Logger.LogWarning("Super Buccaneer 0.35 hit sound and 57mm impact effects failed: " + e.Message); }
+            }
+            if (!shadersFailed)
+            {
+                try { GameCompat.UseGameShaders(); }
+                catch (System.Exception e) { shadersFailed = true; Logger.LogWarning("Super Buccaneer game shaders on the screen pages failed: " + e.Message); }
             }
             if (!hudFailed)
             {

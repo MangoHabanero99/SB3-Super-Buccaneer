@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.7
+
+Requires Nuclear Option 0.35 and Blueprinter 2.2.0 or newer.
+
+Fixed
+- Tail hook left hanging in mid-air after the tail broke off. It now goes with the tail
+- Drag index on the telemetry screen always reading 0. It now counts the stores you carry and falls as you use them. Only the number was wrong; the drag itself was always there
+- Hook height in the EASY carrier landing mission's briefing: 300 meters, not 120
+- Added a safeguard against cockpit screens going blank at dawn
+
 ## 1.3.6
 
 Requires Nuclear Option 0.35 and Blueprinter 2.2.0 or newer.

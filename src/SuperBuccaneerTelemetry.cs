@@ -12,7 +12,9 @@
 //                                   (reheat), kg/s; time to empty and to the game's low-fuel share. If those members are missing,
 //                                   the fuel mass's fall over the last FlowWindow seconds
 //   TWR (DRY / AB)                  the working engines' Turbojet.maxThrust and GetMaxThrust() (with full reheat) over weight
-//   DRAG INDEX                      the stores' drag as the game counts it: the sum of UnitPart.weaponDrag x 100
+//   DRAG INDEX                      the stores' drag as the game counts it, x 100: for every loaded hardpoint still on the aircraft, the mount's
+//                                   emptyDrag + GetDragPerRound() a round left (0.35 adds it to AeroPart.dragArea and leaves
+//                                   UnitPart.weaponDrag, read here until 1.3.6, at 0)
 //   EXCESS PWR (Ps)                 specific excess power, V x dV/dt / g + climb rate (m/s)
 //   STALL MARGIN                    speed over the 1 g stall speed now: V x (1 - sqrt(alpha / (stallAlpha x load factor)))
 //   MAX G LIMIT                     FlyByWire.gLimitPositive (the game uses it both ways), FBW OFF when it is off
@@ -66,7 +68,8 @@ namespace SuperBuccaneerS1A
         ScreenPage.Line[] values; ScreenPage.Line statText, clock;
         ScreenPage.Paint statBox;
         Func<float> getMass, getStores, getFuel; Func<float>[] engineMax; Func<float>[][] nozzleBurn;
-        FieldInfo fBurnMin, fBurnMax, fRatio, fDry, fOperable, fFuelCapacity, fFbw, fGLimit, fFbwOn, fParts, fWeaponDrag;
+        FieldInfo fBurnMin, fBurnMax, fRatio, fDry, fOperable, fFuelCapacity, fFbw, fGLimit, fFbwOn;
+        Component manager; IList sets; IDictionary weaponsAt; FieldInfo fPoints, fPointMount, fMountWeapon, fPointPart, fPointIndex, fDrag, fEmptyDrag, fRounds, fAmmo;
         FieldInfo fEots, fVisual, fLaserRange; Func<object> getLaser;
         Vector3 lastVelocity; bool haveVelocity; float loadFactor = 1f, excessPower;
         readonly Queue<KeyValuePair<float, float>> fuelLog = new Queue<KeyValuePair<float, float>>();
@@ -159,16 +162,7 @@ namespace SuperBuccaneerS1A
             }
             float weight = Mathf.Max(1f, gross * 9.81f);
             Value("TWR (DRY / AB)", $"{(dry / weight).ToString("0.00", CultureInfo.InvariantCulture)} / {(wet / weight).ToString("0.00", CultureInfo.InvariantCulture)}", dead > 0 ? Amber : Bright);
-            // stores drag
-            float drag = 0f;
-            if (FastRead.Object(fParts, aircraft) is IList parts)
-                for (int i = 0; i < parts.Count; i++)
-                {
-                    var p = parts[i] as Component; if (!p) continue;
-                    if (fWeaponDrag == null) fWeaponDrag = Up(p.GetType(), "weaponDrag");
-                    drag += FastRead.Float(fWeaponDrag, p, 0f);
-                }
-            Value("DRAG INDEX", "DI " + Mathf.RoundToInt(drag * 100f), Bright);
+            Value("DRAG INDEX", "DI " + Mathf.RoundToInt(StoresDrag() * 100f), Bright);
             // energy and stall
             float speed = body ? body.velocity.magnitude : 0f;
             bool flying = speed > 40f;
@@ -206,6 +200,32 @@ namespace SuperBuccaneerS1A
             page.Write(clock, Clock3(Time.timeSinceLevelLoad), Label);
         }
 
+        /// <summary>A hardpoint's drag: the empty rack's, and each round's share while it is there.</summary>
+        public static float MountDrag(float empty, float full, int rounds, int left) => rounds <= 0 ? empty : empty + (full - empty) / rounds * Mathf.Clamp(left, 0, rounds);
+        float StoresDrag()
+        {
+            float drag = 0f; if (sets == null || !manager) return drag;
+            weaponsAt = weaponsAt ?? Up(manager.GetType(), "HardpointsIndexes")?.GetValue(manager) as IDictionary;
+            foreach (var set in sets)
+            {
+                if (set == null) continue; if (fPoints == null) fPoints = Up(set.GetType(), "hardpoints");
+                if (!(FastRead.Object(fPoints, set) is IList points)) continue;
+                foreach (var p in points)
+                {
+                    if (p == null) continue;
+                    if (fPointMount == null) { var t = p.GetType(); fPointMount = Up(t, "mount"); fPointPart = Up(t, "part"); fPointIndex = Up(t, "HardpointIndex"); }
+                    object value = fPointMount?.GetValue(p); if (value != null && !(value is UnityEngine.Object)) { fMountWeapon = fMountWeapon ?? Up(value.GetType(), "WeaponMount"); value = fMountWeapon?.GetValue(value); }
+                    if (!(value is UnityEngine.Object mount) || !mount || systems.SectionGone(FastRead.Object(fPointPart, p) as Component)) continue;
+                    if (fDrag == null) { var t = mount.GetType(); fDrag = Up(t, "drag"); fEmptyDrag = Up(t, "emptyDrag"); fRounds = Up(t, "ammo"); }
+                    int at = FastRead.Int(fPointIndex, p, -1), left = 0;
+                    if (weaponsAt != null && weaponsAt.Contains(at) && weaponsAt[at] is IList weapons)
+                        foreach (var w in weapons) if (w is Component c && c) { if (fAmmo == null) fAmmo = Up(c.GetType(), "ammo"); left += FastRead.Int(fAmmo, c, 0); }
+                    drag += MountDrag(FastRead.Float(fEmptyDrag, mount, 0f), FastRead.Float(fDrag, mount, 0f), FastRead.Int(fRounds, mount, 0), left);
+                }
+            }
+            return drag;
+        }
+
         void Value(string label, string text, Color colour) { for (int i = 0; i < Rows.Length; i++) if (Rows[i] == label) { page.Write(values[i], text, colour); return; } }
 
         // ---------------------------------------------------------------- the page
@@ -239,10 +259,11 @@ namespace SuperBuccaneerS1A
             }
             catch (Exception) { }
             getMass = Call<Func<float>>(aircraft, "GetMass");
-            getStores = Call<Func<float>>(Up(at, "weaponManager")?.GetValue(aircraft), "GetCurrentMass");
+            manager = Up(at, "weaponManager")?.GetValue(aircraft) as Component; sets = manager ? Up(manager.GetType(), "hardpointSets")?.GetValue(manager) as IList : null;
+            getStores = Call<Func<float>>(manager, "GetCurrentMass");
             getFuel = Call<Func<float>>(aircraft, "GetFuelQuantity");
             getLaser = Call<Func<object>>(aircraft, "GetLaserDesignator"); fEots = Up(at, "EOTS");
-            fFuelCapacity = Up(at, "fuelCapacity"); fParts = Up(at, "partLookup");
+            fFuelCapacity = Up(at, "fuelCapacity");
             if (controlsFilter)
             {
                 fFbw = Up(controlsFilter.GetType(), "flyByWire");

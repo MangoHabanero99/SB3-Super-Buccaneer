@@ -36,7 +36,7 @@ To update, replace the old `SB-3_Super_Buccaneer_<version>.dll` with the new one
 The single DLL holds the aircraft's code and its Blueprinter package. Blueprinter finds the package inside the DLL when the game loads. Check `BepInEx\LogOutput.log` or `Player.log` for:
 
 ```
-Super Buccaneer S.1A 1.3.6: runtime loaded, package SuperBuccaneerS1A_1.3.6.nobp embedded.
+Super Buccaneer S.1A 1.3.7: runtime loaded, package SuperBuccaneerS1A_1.3.7.nobp embedded.
 ```
 
 ## What's in it
