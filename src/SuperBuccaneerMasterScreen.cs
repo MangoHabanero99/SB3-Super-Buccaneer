@@ -128,7 +128,7 @@ namespace SuperBuccaneerS1A
                 else if (kind == "Image" && (c.name == "Border" || c.name == "center") && c is Behaviour image) image.enabled = false;
                 else if (c.name.StartsWith("range", StringComparison.Ordinal) && kind == "TextMeshProUGUI" && c is Behaviour label) label.enabled = false;
             }
-            if (irSource == null || fHeat == null) found = Time.time - firstFind > 20f;     // the panel had not met the aircraft yet: look again
+            if (irSource == null || fHeat == null) { found = false; if (Time.time - firstFind > 20f) nextFind = Time.time + 5f; }     // the panel had not met the aircraft yet: look again, less often after 20 s
         }
         bool BlueScreen()
         {

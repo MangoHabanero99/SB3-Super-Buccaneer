@@ -1648,6 +1648,7 @@ namespace SuperBuccaneerS1A
             bayStoreScan = .5f;
             bayScanHierarchy = transform.hierarchyCount;
             bayStores = FindBayStores();
+            BayFit.Seat(bayStores, bayDoorNode);
             orderedBayStores = BayFiringOrder(bayStores);
             bayFired.RemoveWhere(s => !s || Array.IndexOf(bayStores, s) < 0);
             RefreshBayGun();

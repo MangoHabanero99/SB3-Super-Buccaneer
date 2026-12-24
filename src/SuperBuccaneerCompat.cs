@@ -66,7 +66,7 @@ namespace SuperBuccaneerS1A
 
         static readonly string[] AircraftClips = { "turbineAirInteriorSound", "turbineAirExteriorSound" };
 
-        static FieldInfo Fld(Type type, string name)
+        internal static FieldInfo Fld(Type type, string name)
         {
             for (; type != null; type = type.BaseType)
             {
@@ -551,6 +551,8 @@ namespace SuperBuccaneerS1A
         // resource, so the boot never touched the HUD. Our parameters take the physical extras of the stock jet whose legacy
         // HUDExtras we already use (Fighter1's; by name if no match), set before a spawn reads them. One log line.
         static UnityEngine.Object hudExtrasDoneFor;
+        /// <summary>The SB-3's AircraftParameters, once FillPhysicalHudExtras has met them in the encyclopedia.</summary>
+        internal static UnityEngine.Object OwnParameters() => hudExtrasDoneFor;
         const string HudDonor = "Fighter1";
 
         /// <summary>Gives the SB-3's parameters a stock jet's physical HUD extras when it has none; true when nothing is left to do.</summary>

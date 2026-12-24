@@ -36,12 +36,13 @@ To update, replace the old `SB-3_Super_Buccaneer_<version>.dll` with the new one
 The single DLL holds the aircraft's code and its Blueprinter package. Blueprinter finds the package inside the DLL when the game loads. Check `BepInEx\LogOutput.log` or `Player.log` for:
 
 ```
-Super Buccaneer S.1A 1.3.7: runtime loaded, package SuperBuccaneerS1A_1.3.7.nobp embedded.
+Super Buccaneer S.1A 1.3.8: runtime loaded, package SuperBuccaneerS1A_1.3.8.nobp embedded.
 ```
 
 ## What's in it
 
 - **Weapons:** a rotating internal bomb bay and six wing pylons with standardised racks. The bay can also carry a 57mm cannon (150 rounds). The *AGR-50 Heart Piercer*, a six-round silo of fast laser-guided rockets, goes on the inner and middle pylons. The *SB-3 Pave Spike* laser designator pod can go on either outer pylon; each pod adds one laser target (2 without pods, up to 4 with two) and raises laser designation and ground spotting range to 20 km, the full range of the AGR-50.
+- **Aryx's weapon pack (optional):** with that mod installed as well, the pylons and the bomb bay also offer a selection of its weapons, a 450 kg drop tank and flare dispensers. The SB-3 only names them; none of the pack's content is in this mod, and without the pack they do not appear.
 - **Damage:** the airframe breaks up into 29 sections. Each section's skin shows stock-style damage (holes, tears and soot) that grows with its damage stage, the refuel probe can snap off, and wing roots and outer wings can fail from overstress.
 - **Engines:** twin Spey turbofans with variable nozzles that open for afterburner, reheat plumes that shift from blue to amber, and blown flaps (BLC) for short takeoffs.
 - **Cockpit:** sharp digital screens whose green follows your HUD colour, with a start-up sequence.
@@ -71,7 +72,7 @@ The DLL's code is all in [`src`](src). [`BUILDING.md`](BUILDING.md) explains how
 - Built with [Blueprinter](https://github.com/nikkorap/NOBlueprinter-Releases) by nikkorap.
 - Runs on [BepInEx](https://github.com/BepInEx/BepInEx).
 - Nuclear Option is by Shockfront Studios. This mod is not affiliated with or endorsed by Shockfront Studios.
-- **Takeoff music:** "Prelude in C Major," composed by Johann Sebastian Bach. Metal arrangement and recording by **David KBD**, from [*Concerto Vol. 2: Classical Music Turned to METAL Assets Pack*](https://davidkbd.itch.io/concerto-vol2-classical-music-turned-to-metal-assets-pack). Licensed under [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/). Changes: a fade-out added from 1:52.000 to the end (1:57.429); arrangement and tempo unchanged; re-encoded as Ogg Vorbis. The same credit is embedded in the release DLL as `CREDITS.txt`.
+- **Takeoff music:** "Prelude in C Major," composed by Johann Sebastian Bach. Metal arrangement and recording by **David KBD**, from [*Concerto Vol. 2: Classical Music Turned to METAL Assets Pack*](https://davidkbd.itch.io/concerto-vol2-classical-music-turned-to-metal-assets-pack). Licensed under [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/). Changes: a fade-out added from 1:52.000 to the end (1:57.429) and the volume lowered by 5 %; arrangement and tempo unchanged; re-encoded as Ogg Vorbis. The same credit is embedded in the release DLL as `CREDITS.txt`.
 - **Telemetry screen lettering:** drawn from the Cascadia Mono typeface, Copyright (c) 2019 - Present, Microsoft Corporation, under the [SIL Open Font License 1.1](https://openfontlicense.org). Only a rasterised glyph sheet ships, not the font; the sheet stays under that licence.
 - **AGR-50 launch sounds:** original, synthesised for this mod (no third-party or game audio).
 
@@ -83,4 +84,4 @@ The DLL's code is all in [`src`](src). [`BUILDING.md`](BUILDING.md) explains how
 
 **Takeoff music.** The takeoff music inside the release DLL is not covered by the reservation above. It is David KBD's recording, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (see Credits).
 
-**Game content.** Nuclear Option and its assets belong to Shockfront Studios. All game content the mod uses (materials, textures, shaders, the pilots, the ejection seats and the tail hook) is loaded from your own copy of the game through Blueprinter, not shipped.
+**Game content.** Nuclear Option and its assets belong to Shockfront Studios. All game content the mod uses (materials, textures, shaders, the pilots, the ejection seats, the tail hook and the HUD) is loaded from your own copy of the game through Blueprinter, not shipped.

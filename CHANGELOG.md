@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.3.8
+
+Requires Nuclear Option 0.35 and Blueprinter 2.2.0 or newer.
+
+Highlights
+- **Works with Aryx's weapon pack.** With the pack installed, the SB-3 can also carry the pack's AGM-27, AGM-76, PGM-400LR, AGR-37, ARAD-45, IRM-S5, ASD-16 and Tusko-N. Four of its loads fit the bomb bay: AGM-76 x8, AGM-27 x6, PGM-400LR x2 and Tusko-N. Its 450 kg drop tank and flare dispensers fit too. Without the pack nothing changes
+- **New Pave Spike pod** with a camera ball in its nose, painted in the colour of your skin
+
+HUD
+- The stall horn now sounds at 17 degrees, just past where the wing stalls. It used to wait for 30
+- At the spawn, the fuel number now waits until the tanks are filled before it shows
+
+Sound
+- Takeoff music 5 % quieter
+
 ## 1.3.7
 
 Requires Nuclear Option 0.35 and Blueprinter 2.2.0 or newer.

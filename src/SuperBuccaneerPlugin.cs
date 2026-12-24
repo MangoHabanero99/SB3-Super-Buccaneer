@@ -68,8 +68,8 @@ namespace SuperBuccaneerS1A
             }
             if (!hudFailed)
             {
-                try { GameCompat.FillPhysicalHudExtras(); }
-                catch (System.Exception e) { hudFailed = true; Logger.LogWarning("Super Buccaneer 0.35 physical HUD extras failed: " + e.Message); }
+                try { OwnHud.GiveOwn(); }
+                catch (System.Exception e) { hudFailed = true; Logger.LogWarning("Super Buccaneer own HUD failed: " + e.Message); }
             }
         }
     }
