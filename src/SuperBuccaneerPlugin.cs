@@ -30,10 +30,10 @@ namespace SuperBuccaneerS1A
             else Logger.LogError($"Super Buccaneer S.1A {ReleaseInfo.Version}: embedded package {ReleaseInfo.Package} is missing.");
         }
 
-        // Game 0.35: rebuild the SB-3's default loadout once Blueprinter has put it in the encyclopedia (GameCompat), which
-        // happens after the plugins load. Checked every 2 s; once done, only a reloaded definition does any work.
-        float nextLoadoutCheck;
-        bool loadoutFailed, hudFailed, renamedFailed, shadersFailed;
+        // What has to wait until Blueprinter has put the SB-3 in the encyclopedia (GameCompat), which happens after the
+        // plugins load. Checked every 2 s; once done, only a reloaded definition does any work.
+        float nextCheck;
+        bool hudFailed, renamedFailed, shadersFailed;
 
         // 1.3.5: the SB-3 and the A-19 draw on one pool of airframes (SharedSupply)
         float nextSupply;
@@ -49,13 +49,8 @@ namespace SuperBuccaneerS1A
                 catch (System.Exception e) when (++supplyErrors < 5) { nextSupply = UnityEngine.Time.unscaledTime + 5f; }     // a mission closing under it: tried again
                 catch (System.Exception e) { supplyFailed = true; Logger.LogWarning("Super Buccaneer shared A-19 stock stopped: " + (e.InnerException ?? e).Message); }
             }
-            if (UnityEngine.Time.unscaledTime < nextLoadoutCheck) return;
-            nextLoadoutCheck = UnityEngine.Time.unscaledTime + 2f;
-            if (!loadoutFailed)
-            {
-                try { GameCompat.ApplyDefaultLoadout(); }
-                catch (System.Exception e) { loadoutFailed = true; Logger.LogWarning("Super Buccaneer 0.35 default loadout failed: " + e.Message); }
-            }
+            if (UnityEngine.Time.unscaledTime < nextCheck) return;
+            nextCheck = UnityEngine.Time.unscaledTime + 2f;
             if (!renamedFailed)
             {
                 try { GameCompat.FillRenamedAssets(); }

@@ -37,7 +37,7 @@ namespace SuperBuccaneerS1A
             public Transform hinge;
             public Quaternion rest;
             public float pitch, roll, yaw;
-            [NonSerialized] public float angle;
+            public float angle => Mathf.DeltaAngle(0f, (Quaternion.Inverse(rest) * hinge.localRotation).eulerAngles.x);
         }
         public Transform[] flapNormals;
         public Quaternion[] flapNormalRest;
@@ -227,11 +227,12 @@ namespace SuperBuccaneerS1A
         [SerializeField] Vector3[] breakawayLocalPos;
         [SerializeField] Quaternion[] breakawayLocalRot;
         [SerializeField] Vector3[] breakawayLocalScale;
-        [SerializeField] float coreDryMass = 3641f;
+        [SerializeField] float coreDryMass = 2641f;
+        public static readonly Vector3 CoreInertia = new Vector3(47000f, 73000f, 30500f);   // of the dry core (54000, 80000, 31000 until 1.3.9, less the fuselage hull's own)
         [SerializeField] int fuselageHitIndex = -1;
         bool[] breakRequested, sectionLost, jointBroken;
         int[] breakawayOrder;
-        bool breakawaysInitialized, unitInitHooked, lastSimplePhysics = true, massWasSimple = true, mirroringImpact;
+        bool breakawaysInitialized, unitInitHooked, lastSimplePhysics = true, massWasSimple = true;
         FieldInfo sectionId, sectionMass, lostArea, lostDrag;
         FieldInfo partSimplePhysics, attachInfoField;
         FieldInfo structuralThresholdField, aircraftSimplePhysics;
@@ -460,57 +461,15 @@ namespace SuperBuccaneerS1A
             ev.GetAddMethod(true).Invoke(part, new object[] { handler });
         }
 
-        void BindCoreImpact<T>(Component corePart, EventInfo ev, FieldInfo impactField)
-        {
-            Action<T> handler = data =>
-            {
-                if (impactField != null && impactField.GetValue(data) is float dmg && dmg > 0f)
-                    MirrorCoreImpactToFuselage(dmg);
-            };
-            ev.GetAddMethod(true).Invoke(corePart, new object[] { handler });
-        }
-
-        void MirrorCoreImpactToFuselage(float impactDamage)
-        {
-            if (mirroringImpact || !aircraft || damageParts == null ||
-                fuselageHitIndex < 0 || fuselageHitIndex >= damageParts.Length) return;
-            var fuselagePart = damageParts[fuselageHitIndex];
-            if (!fuselagePart) return;
-            if (ReadFlag(remote, aircraft)) return;
-            mirroringImpact = true;
-            try
-            {
-                bool server = isServer != null && isServer.GetValue(aircraft, null) is bool s && s;
-                if (server && takeDamageMethod != null)
-                {
-                    takeDamageMethod.Invoke(fuselagePart, new object[] { 0f, 0f, 1f, 0f, impactDamage, persistentIdNone });
-                }
-                else if (clientDamageMethod != null && damageInfoType != null && sectionId != null)
-                {
-                    var info = Activator.CreateInstance(damageInfoType, new object[] { 0f, 0f, 0f, impactDamage });
-                    clientDamageMethod.Invoke(aircraft, new object[] { sectionId.GetValue(fuselagePart), info });
-                }
-            }
-            catch (Exception e)
-            {
-                Debug.LogWarning("[Buccaneer] Failed to mirror core impact onto fuselage hit hull: " + e.Message);
-            }
-            finally { mirroringImpact = false; }
-        }
-
         void HookUnitInitialize()
         {
             if (unitInitHooked || !aircraft) return;
             unitInitHooked = true;
             try
             {
-                // 0.35 (pilot's log: every air-spawned AI SB-3 torn apart within 0.7 s): Aircraft.SetComplexPhysics runs
-                // CreateRB on every part, and a massless part (19 on the SB-3) writes mass 0, zero damping and its own centre
-                // onto the root body it shares. FixedUpdate's SyncAirframeMass put the core mass back, which was enough while
-                // the switch came from Update; in 0.35 it can come from Aircraft.SetPhysicsMode on UniTask's fixed-update
-                // loop, after our FixedUpdate, so one physics step ran with a near-massless root and the lift of an
-                // air-spawned aircraft threw the airframe apart. onSetPhysicsLod fires at the end of SetComplexPhysics (after
-                // CreateRB, CreateJoints and the root's reset), so the mass goes back in the same call.
+                // Aircraft.SetComplexPhysics ends by letting PhysX place the root body's centre and inertia from its colliders, and
+                // the core has none of its own. onSetPhysicsLod fires right after, so ours go back in the same call: the switch can
+                // come after our FixedUpdate (0.35), and one step with the wrong centre is a step too many.
                 var lodEvent = aircraft.GetType().GetEvent("onSetPhysicsLod", Fields);
                 if (lodEvent != null) lodEvent.GetAddMethod(true).Invoke(aircraft, new object[] { (Action)OnPhysicsLodSet });
                 var initEvent = aircraft.GetType().GetEvent("onInitialize", Fields);
@@ -625,16 +584,7 @@ namespace SuperBuccaneerS1A
                 }
             }
 
-            var core = GetComponent(unitPart);
             var applyEvent = unitPart.GetEvent("onApplyDamage", Fields);
-            if (core && applyEvent != null && fuselageHitIndex >= 0 && fuselageHitIndex < damageParts.Length)
-            {
-                var argType = applyEvent.EventHandlerType.GetGenericArguments()[0];
-                var impactField = argType.GetField("impactDamage", Fields);
-                var bindImpact = typeof(Systems).GetMethod("BindCoreImpact", BindingFlags.Instance | BindingFlags.NonPublic)
-                    .MakeGenericMethod(argType);
-                bindImpact.Invoke(this, new object[] { core, applyEvent, impactField });
-            }
             BindDamageEvents(unitPart, applyEvent);
             if (Application.isPlaying) BindSkinDamage(unitPart, applyEvent);
         }
@@ -736,40 +686,9 @@ namespace SuperBuccaneerS1A
             damagePollAt = Time.time + DamagePollInterval;
         }
 
-        // 0.35 Simplified-physics lift point (GameCompat.SplitLiftArm): after the game has made the aero job copies.
-        Component[] liftArmParts;
-        int liftArmMoved;
-        bool liftArmHooked;
-        System.Reflection.EventInfo unitInitEvent;
-        void SplitLiftArms()
-        {
-            if (liftArmParts == null) return;
-            if (GameCompat.SplitLiftArm(liftArmParts, ref liftArmMoved) > 0) return;   // still waiting for jobs
-            Debug.Log($"[Buccaneer] 0.35 lift arm: {liftArmMoved} lifting parts keep their arm in the aero job and push at their lift point in Simplified physics.");
-            liftArmParts = null;
-            UnhookLiftArm();
-        }
-        void OnUnitInitializedLiftArm() => SplitLiftArms();
-        void UnhookLiftArm()
-        {
-            if (!liftArmHooked) return;
-            liftArmHooked = false;
-            try { if (aircraft) unitInitEvent?.RemoveEventHandler(aircraft, (Action)OnUnitInitializedLiftArm); } catch { }
-        }
-
         void Start()
         {
             InitBreakaways();
-            if (Application.isPlaying && liftArmParts != null)
-            {
-                SplitLiftArms();
-                if (liftArmParts != null && aircraft)
-                {
-                    // subscribed here, after every AeroPart's Awake subscribed its own AeroPart_OnInitialize, so it runs after them
-                    unitInitEvent = aircraft.GetType().GetEvent("onInitialize", Fields);
-                    if (unitInitEvent != null) { unitInitEvent.AddEventHandler(aircraft, (Action)OnUnitInitializedLiftArm); liftArmHooked = true; }
-                }
-            }
             if (Application.isPlaying)
             {
                 GameCompat.RegisterRepairedAudio(aircraft, repairedAudio);   // 0.35: sources built in Awake, doppler list
@@ -784,6 +703,10 @@ namespace SuperBuccaneerS1A
                 InitRwr();
                 var assist = hookAssist = gameObject.AddComponent<HookAssist>(); assist.systems = this; assist.aircraft = aircraft; assist.body = GetComponent<Rigidbody>();   // 1.3.5: carrier landings
                 gameObject.AddComponent<AiLow>();   // 1.3.5: an AI-flown SB-3 stays 30 m over the ground
+#if SUPER_BUCCANEER_RELEASE
+                try { OwnFilter.Put(aircraft); rollFiltered = true; }
+                catch (Exception e) { Debug.LogWarning("[Buccaneer] full aileron travel at every speed: " + e.Message); }
+#endif
             }
         }
         OwnAirframeHider ownAirframeHider;
@@ -1027,12 +950,8 @@ namespace SuperBuccaneerS1A
             return false;
         }
 
-        readonly HudTrim hudTrim = new HudTrim();   // 1.3.3: stock HUD weapon / countermeasure readouts off while flown
-
         void OnDestroy()
         {
-            hudTrim.Restore();
-            UnhookLiftArm();
             UnhookRwr();
             if (aircraft) bayLoadoutEvent?.RemoveEventHandler(aircraft, (Action)InvalidateBayOrder);
             if (aircraft && aircraftOnSetGearHandler != null) aircraftOnSetGear?.GetRemoveMethod(true)?.Invoke(aircraft, new object[] { aircraftOnSetGearHandler });
@@ -1900,9 +1819,15 @@ namespace SuperBuccaneerS1A
                 groundHit?.SetValue(station, default(RaycastHit));
                 compression?.SetValue(station, 0f);
                 var dragPart = Field(station, "attachedPart")?.GetValue(station) as Component;
-                if (dragPart) Field(dragPart, "dragArea")?.SetValue(dragPart, 0f);
-                Field(station, "extendedDrag")?.SetValue(station, 0f);
-                Field(station, "retractedDrag")?.SetValue(station, 0f);
+                // the stations share one part, and each holds the drag of all legs still there (editor: SuperBuccaneerDamage.GearDrag)
+                var legs = Field(station, "extendedDrag"); var area = dragPart ? Field(dragPart, "dragArea") : null;
+                if (legs != null && area != null)
+                {
+                    float all = Read(legs, station), own = all / (1 + gears.Count(g => !g.lost));
+                    foreach (var g in gears) if (!g.lost && g.station) legs.SetValue(g.station, all - own);
+                    if (Read(area, dragPart) > 0f) area.SetValue(dragPart, all - own);
+                    legs.SetValue(station, 0f);
+                }
                 if (Field(station, "dust")?.GetValue(station) is ParticleSystem dust && dust)
                     dust.Stop();
                 foreach (string sound in new[] { "tireNoiseSound", "tireSkidSound", "foldSoundSource" })
@@ -2014,7 +1939,6 @@ namespace SuperBuccaneerS1A
         FieldInfo fold, compression, steer, groundHit, groundDepth, open, flap, aeroArea, jetSpool, jetThrust, mass, body, remote;
         FieldInfo controlInputs, throttle, brakeInput;
         FieldInfo pitchInput, rollInput, yawInput;
-        float brakeExtension;
         bool massReady;
         Transform[] engineRotors;
         Renderer[] compressorBlur;
@@ -2040,98 +1964,6 @@ namespace SuperBuccaneerS1A
         // 1.2.1 code scan: reference fields and float writes without FieldInfo.GetValue / SetValue (SuperBuccaneerPerformance.cs)
         static object ReadRef(FieldInfo field, object instance) => FastRead.Object(field, instance);
         static void WriteFloat(FieldInfo field, object instance, float value) => FastWrite.Float(field, instance, value);
-
-        // The corresponding renderers provide world-space bounds extents for
-        // submersion. This does not add contact geometry or change the meshes.
-        static readonly string[] AeroSizeNames = {
-            "Port wing physics", "Starboard wing physics",
-            "Port flap \u00b7 Hinge", "Starboard flap \u00b7 Hinge",
-            "Port aileron \u00b7 Hinge native X", "Starboard aileron \u00b7 Hinge native X",
-            "Port elevator \u00b7 Hinge native X", "Starboard elevator \u00b7 Hinge native X",
-            "Rudder \u00b7 Hinge native X", "Tailplane"
-        };
-        // 0.10.0 (Blender v.25 segmentation): each lifting surface's skin can be several section meshes; the dimensions are the
-        // union of the listed renderers that exist ("Tailplane" is an empty now, its halves and tips carry the skin).
-        static readonly string[][] AeroRendererNames = {
-            new[] { "Port wing", "Port outer wing", "Port wingtip" }, new[] { "Starboard wing", "Starboard outer wing", "Starboard wingtip" },
-            new[] { "Port flap" }, new[] { "Starboard flap" },
-            new[] { "Port aileron", "Port aileron tip" }, new[] { "Starboard aileron", "Starboard aileron tip" },
-            new[] { "Port elevator", "Port elevator tip" }, new[] { "Starboard elevator", "Starboard elevator tip" },
-            new[] { "Rudder" },
-            new[] { "Tailplane", "Port tailplane", "Starboard tailplane", "Port tailplane tip", "Starboard tailplane tip" }
-        };
-
-        public bool AeroDimensionsReady { get; private set; }
-        public void InitializeAeroDimensions()
-        {
-            try
-            {
-                var aeroType = AppDomain.CurrentDomain.GetAssemblies()
-                    .Select(a => a.GetType("AeroPart", false)).FirstOrDefault(t => t != null);
-                if (aeroType == null) throw new InvalidOperationException("AeroPart type not found");
-                var parts = GetComponentsInChildren(aeroType, true).Cast<Component>().ToArray();
-                if (!model) throw new InvalidOperationException("model reference missing");
-                // 2026-12-18 stock-style lift (SuperBuccaneerStockAero): the massed sections carry the lift and take their job
-                // dimensions from their own colliders (UnitPart.Awake), as stock parts do; none of the old massless parts is left.
-                if (!parts.Any(p => AeroSizeNames.Contains(p.name)))
-                {
-                    AeroDimensionsReady = true;
-                    return;
-                }
-                var renderers = model.GetComponentsInChildren<Renderer>(true);
-                var selected = new Component[AeroSizeNames.Length];
-                var geometry = new Bounds[AeroSizeNames.Length];
-                for (int i = 0; i < selected.Length; i++)
-                {
-                    var matches = parts.Where(p => p.name == AeroSizeNames[i]).ToArray();
-                    if (matches.Length != 1)
-                        throw new InvalidOperationException(AeroSizeNames[i] + " matched " + matches.Length + " AeroParts");
-                    selected[i] = matches[0];
-                    var names = AeroRendererNames[i];
-                    var surfaces = renderers.Where(r => names.Contains(r.name)).ToArray();
-                    if (surfaces.Length == 0 || surfaces.Select(r => r.name).Distinct().Count() != surfaces.Length)
-                        throw new InvalidOperationException(string.Join("/", names) + " matched " + surfaces.Length + " renderers");
-                    var b = surfaces[0].bounds;
-                    foreach (var r in surfaces) b.Encapsulate(r.bounds);
-                    geometry[i] = b;
-                }
-                // 0.35: AeroPart.collisionSize moved to UnitPart.collisionExtents (still a Vector3 copied into the job fields once).
-                var size = Field(selected[0], "collisionExtents") ?? Field(selected[0], "collisionSize");
-                var area = Field(selected[0], "wingArea");
-                var allocation = Field(selected[0], "JobFields");
-                var isCreated = allocation?.FieldType.GetProperty("IsCreated", Fields);
-                if (size == null || size.FieldType != typeof(Vector3) || area == null ||
-                    allocation == null || isCreated == null)
-                    throw new InvalidOperationException("required AeroPart fields or job allocation state unavailable");
-
-                // Preflight every target before changing any. Never mutate a live
-                // job or silently leave a stale copy after job initialization.
-                var dimensions = new Vector3[selected.Length];
-                for (int i = 0; i < selected.Length; i++)
-                {
-                    var part = selected[i];
-                    if ((bool)isCreated.GetValue(allocation.GetValue(part), null))
-                        throw new InvalidOperationException(part.name + " job was already allocated");
-                    if (Read(area, part) <= 0)
-                        throw new InvalidOperationException(part.name + " has no lifting area");
-                    dimensions[i] = geometry[i].extents;
-                    var d = dimensions[i];
-                    if (float.IsNaN(d.x) || float.IsInfinity(d.x) || d.x <= 0 ||
-                        float.IsNaN(d.y) || float.IsInfinity(d.y) || d.y <= 0 ||
-                        float.IsNaN(d.z) || float.IsInfinity(d.z) || d.z <= 0)
-                        throw new InvalidOperationException(part.name + " renderer has invalid world extents " + d);
-                }
-                for (int i = 0; i < selected.Length; i++)
-                    size.SetValue(selected[i], dimensions[i]);
-                Debug.Log("[Buccaneer] Initialized geometry-derived dimensions on " + selected.Length + " aerodynamic parts before job creation.");
-                AeroDimensionsReady = true;
-                liftArmParts = selected;   // 0.35: GameCompat.SplitLiftArm, from Start / Unit.onInitialize
-            }
-            catch (Exception e)
-            {
-                Debug.LogError("[Buccaneer] Aerodynamic dimension initialization failed; job dimensions may be invalid: " + e);
-            }
-        }
 
         public void ConfigureCanopies(Component[] native, Transform[] nodes, Vector3[] openOffsets)
         {
@@ -2194,93 +2026,22 @@ namespace SuperBuccaneerS1A
             }
         }
 
-        // 0.11.15 (pilot: still no vapor in 0.11.14). Up to 0.11.14 the sections were a serialized array of this class,
-        // the only custom [Serializable] class on Systems. In the game none of the vapor code ever ran (no activation or
-        // "vapor 5 s" line in any flight log, no exception), which means wingVapor arrived null: the custom class did not
-        // survive loading from the Blueprinter bundle with the BepInEx-loaded runtime assembly, although the editor reopens
-        // it. Serialize plain Unity arrays instead (as every other Systems binding does) and build the sections at runtime.
-        // 1.0.3 (pilot: make it look like stock, from the same area): each entry is an unmodified stock Fighter1 wing vapor
-        // emitter, a row of them across the area the 0.11.12 conformal shells covered (stations in SuperBuccaneerVapor.Stations),
-        // each owned by the wing section it sits on. The shells and mist strips are retired.
-        public sealed class WingVapor
-        {
-            public Transform owner;
-            public ParticleSystem emitter;
-            public bool outer;
-
-            internal float density;
-            // 1.1.1 performance: the renderer is looked up once; "idle" means the emitter has been stopped and its renderer
-            // switched off, so nothing is touched again until there is vapor to show.
-            internal ParticleSystemRenderer renderer;
-            internal bool idle;
-        }
-
+        // The game's own VaporEffect runs the wing vapor, the tip trails and the cone (editor: SuperBuccaneerVapor). They are only
+        // ever stopped here: all of them in the hangar preview, and an emitter whose wing section has come off, since on the
+        // debris it would go on with this aircraft's angle of attack.
         [SerializeField] ParticleSystem[] wingVortices;
         [SerializeField] Transform[] vortexOwners;
         [SerializeField] ParticleSystem transonicVapor;
-        [SerializeField] Transform[] vaporOwners;
-        [SerializeField] ParticleSystem[] vaporEmitters;
-        [SerializeField] bool[] vaporOuter;
-        [NonSerialized] WingVapor[] wingVapor;
-        bool vaporBindingLogged;
-
-        // Runtime sections from the serialized arrays (null when the prefab has no vapor bindings).
-        public WingVapor[] VaporSections()
+        public void ConfigureVapor(ParticleSystem[] emitters, Transform[] owners, ParticleSystem cone)
         {
-            if (wingVapor != null) return wingVapor;
-            int n = vaporEmitters?.Length ?? 0;
-            if (n == 0 || vaporOwners == null || vaporOuter == null || vaporOwners.Length != n || vaporOuter.Length != n)
-            {
-                if (!vaporBindingLogged && Application.isPlaying)
-                {
-                    vaporBindingLogged = true;
-                    Debug.LogWarning($"[Buccaneer] wing vapor: no section bindings (emitters {n}, owners {vaporOwners?.Length ?? -1}, flags {vaporOuter?.Length ?? -1}).");
-                }
-                return null;
-            }
-            wingVapor = new WingVapor[n];
-            for (int i = 0; i < n; i++)
-                wingVapor[i] = new WingVapor { owner = vaporOwners[i], emitter = vaporEmitters[i], outer = vaporOuter[i],
-                                               renderer = vaporEmitters[i] ? vaporEmitters[i].GetComponent<ParticleSystemRenderer>() : null };
-            if (!vaporBindingLogged && Application.isPlaying)
-            {
-                vaporBindingLogged = true;
-                Debug.Log($"[Buccaneer] wing vapor: {wingVapor.Count(s => s.emitter)} of {n} stock emitters bound; AoA trigger matched to stock G " +
-                          $"({VaporAlphaThreshold(200f):F1} deg at 200 m/s, {VaporAlphaThreshold(300f):F1} at 300).");
-            }
-            return wingVapor;
+            wingVortices = emitters; vortexOwners = owners; transonicVapor = cone;
         }
-        float vaporSampleTime = -1f;
-        Vector3 vaporSampleVelocity, vaporMeasuredAccel;
-
-        public void ConfigureWingVapor(ParticleSystem[] vortices, Transform[] tips, ParticleSystem cone, WingVapor[] wings)
+        void StopLostVapor()
         {
-            wingVortices = vortices;
-            vortexOwners = tips;
-            transonicVapor = cone;
-            vaporOwners = wings.Select(w => w.owner).ToArray();
-            vaporEmitters = wings.Select(w => w.emitter).ToArray();
-            vaporOuter = wings.Select(w => w.outer).ToArray();
-            wingVapor = null;
-        }
-
-        // 1.1.1 performance. The trigger has been AoA alone since the stock-G match, so the acceleration sampling that fed the
-        // retired G schedule is gone (it also boxed a Vector3 every frame). What is left per frame for an aircraft with no
-        // vapor showing is the speed, the AoA and a table lookup; the eight emitters are not touched while idle. Emission is
-        // also held off while no camera can see the aircraft at VaporMinScreenHeight or more (ViewRelevance: every game
-        // camera that rendered last frame, zoom included); the density keeps following the trigger meanwhile, so the vapor is
-        // at the right strength the frame the aircraft is seen again.
-        public const float VaporMinScreenHeight = .003f;
-        bool vaporAllIdle;
-        void UpdateWingVapor(float dt)
-        {
-            if (VaporSections() == null) return;
-            if (!airframe) airframe = GetComponent<Rigidbody>();
-            Vector3 velocity = airframe ? airframe.velocity : Vector3.zero;
-            // 0.11.14: altitude above sea level. The game's floating origin moves sea level off local y = 0 (Datum.LocalSeaY),
-            // so the raw local height can read far too high or low and switch the altitude taper on or off wrongly.
-            // Read only when the trigger is met (DriveWingVapor asks for it).
-            DriveWingVapor(Vector3.zero, Physics.gravity, velocity, float.NaN, dt);
+            if (wingVortices == null || Application.isPlaying && !previewHeld && debrisBodies.Count == 0) return;
+            if (previewHeld) StopVapor(transonicVapor);
+            for (int i = 0; i < wingVortices.Length; i++)
+                if (previewHeld || !vortexOwners[i] || !vortexOwners[i].IsChildOf(transform)) StopVapor(wingVortices[i]);
         }
 
         // 1.1.1 AI altitude: the static getter is bound once as a delegate (PropertyInfo.GetValue boxed the float on every
@@ -2307,114 +2068,6 @@ namespace SuperBuccaneerS1A
             catch { return 0f; }
         }
 
-        // 0.11.14 (pilot: nothing visible in 5 G+ turns). 0.11.12 built the inner shells over 3.5-7.5 G and the outer over
-        // 4.5-8.5 G, so a 5 G turn reached only 0.24 / 0.03 core alpha before the soft-particle fade. Now the inner shells
-        // build over 3.5-5.5 G and the outer over 4.0-6.0 G (0.64 / 0.38 core alpha at 5 G). Since 1.0.3 that density is the share of the stock emission rate.
-        // Retired in 1.1.1 (the G schedule); kept only so the public members stay as before (compare-runtime-dll).
-        public const float VaporInnerOnset = 3.5f, VaporOuterOnset = 4.0f, VaporBuild = 2.0f;
-        // Stock wing vapor (Fighter1 wingVapor_L, same on every stock jet) emits 100 puffs/s.
-        public const float VaporRate = 100f;
-
-        // 1.1.1 (pilot: "tied to AoA instead of G force like it is in the stock game"). Native VaporEffect.FixedUpdate passes
-        // alpha = TargetCalc.GetAngleOnAxis(forward, velocity, right) (AoA in degrees) and Unit.speed to VaporEmitter.Emit, which
-        // fires while |alpha| > alphaThresholdVelocity.Evaluate(speed). The local-space wing vapor on Fighter1 and Multirole1 has
-        // the keys below (read from the stock prefabs, tangents included): never below 130 m/s, 22.7 deg at 140 m/s, 10.3 deg from
-        // 249 m/s (clamped beyond). Every section uses it; the emission builds over VaporAoaBuild degrees past the threshold.
-        // 1.1.1 (pilot: "decrease leniency of AoA trigger by 1.5 degrees") put the onset 1.5 deg past the threshold; with the
-        // stock-G mapping below that made vapor unreachable, so the margin is 0 again (pilot chose the stock-G match).
-        public const float VaporAoaBuild = 1.5f, VaporAoaMargin = 0f;
-        static AnimationCurve vaporAlphaThreshold, vaporStockLift, vaporOwnLift;
-        // The stock curve as the stock jets use it (degrees AoA by speed in m/s; above 90 = never).
-        public static float VaporStockAlphaThreshold(float speed)
-        {
-            if (vaporAlphaThreshold == null)
-                vaporAlphaThreshold = new AnimationCurve(
-                    new Keyframe(129.85464f, 199.80775f, -3.5771852f, -3.5771852f),
-                    new Keyframe(140.20013f, 22.66912f, -.221962f, -.221962f),
-                    new Keyframe(249.17062f, 10.306133f, -.00021368459f, -.00021368459f))
-                { preWrapMode = WrapMode.ClampForever, postWrapMode = WrapMode.ClampForever };
-            return vaporAlphaThreshold.Evaluate(speed);
-        }
-
-        // 1.1.1 (pilot: "match stock G feel"). The stock threshold is tuned for Fighter1: its wing (Fighter1_wing lift curve,
-        // 10,830 kg at half fuel over 49.9 m2 of lifting area) reaches it only near its 9 G limit at about 200 m/s, and the SB-3
-        // (18,436 kg at half fuel over 66.76 m2, 7.5 G limit) would need over 9 G at the same AoA, so it never fired. The SB-3
-        // threshold is the AoA at which our wing makes the stock threshold's lift coefficient scaled by wing loading and by the
-        // G-limit ratio: vapor shows at the same share of the G limit as on Fighter1. Both lift curves are copied from the
-        // assets (keys and tangents); the editor check fails if ours drifts from BuccaneerFlightParameters.
-        public const float VaporStockWingLoading = 10830f / 49.9f, VaporStockGLimit = 9f;
-        public const float VaporOwnWingLoading = 18436f / 66.764f, VaporOwnGLimit = 7.5f;
-        public const float VaporLiftScale = VaporOwnWingLoading / VaporStockWingLoading * (VaporOwnGLimit / VaporStockGLimit);
-        public const float VaporOwnStallAlpha = .27925268f;
-        public static AnimationCurve VaporStockLift() => vaporStockLift ?? (vaporStockLift = new AnimationCurve(
-            new Keyframe(0f, 0f, 2.6907985f, 2.6907985f),
-            new Keyframe(.3f, .95f, .00077290804f, .00077290804f),
-            new Keyframe(.785f, 1.1f, -.026717909f, -.026717909f),
-            new Keyframe(1.57f, 0f, -1.810663f, -1.810663f)));
-        public static AnimationCurve VaporOwnLift() => vaporOwnLift ?? (vaporOwnLift = new AnimationCurve(
-            new Keyframe(0f, .09f, 5.347606f, 4.3926764f),
-            new Keyframe(.10471976f, .55f, 4.3926764f, 4.20169f),
-            new Keyframe(.20943952f, .99f, 4.20169f, 3.294508f),
-            new Keyframe(.27925268f, 1.22f, 3.294508f, -1.7188736f)));
-        public static float VaporAlphaThreshold(float speed)
-        {
-            float stock = VaporStockAlphaThreshold(speed);
-            if (stock >= 90f) return stock;
-            float cl = VaporStockLift().Evaluate(stock * Mathf.Deg2Rad) * VaporLiftScale;
-            var own = VaporOwnLift();
-            float lo = 0f, hi = VaporOwnStallAlpha;
-            if (own.Evaluate(hi) <= cl) return hi * Mathf.Rad2Deg;
-            for (int i = 0; i < 24; i++)
-            {
-                float mid = .5f * (lo + hi);
-                if (own.Evaluate(mid) < cl) lo = mid; else hi = mid;
-            }
-            return .5f * (lo + hi) * Mathf.Rad2Deg;
-        }
-
-        // 1.1.1 performance: VaporAlphaThreshold costs three curve evaluations and a 24-step bisection, and ran every frame
-        // on every aircraft. The runtime reads it from a table instead: exact values at every VaporTableStep of speed between
-        // the stock curve's first and last key, filled as each speed is first flown and shared by every SB-3, with linear
-        // interpolation between neighbours. Below the first key there is no vapor (stock: never below 130 m/s) and above the
-        // last the curve is flat. The editor check compares the table with the exact function.
-        public const float VaporTableStep = .125f, VaporTableFrom = 129.75f, VaporTableSmoothFrom = 141f, VaporTableTo = 249.25f, VaporNever = 90f;
-        static float[] vaporThresholdTable;
-        static float vaporThresholdFlat = float.NaN;
-        static float VaporTableNode(int i)
-        {
-            float value = vaporThresholdTable[i];
-            if (float.IsNaN(value)) vaporThresholdTable[i] = value = VaporAlphaThreshold(VaporTableFrom + i * VaporTableStep);
-            return value;
-        }
-        public static float VaporAlphaThresholdCached(float speed)
-        {
-            if (!(speed >= VaporTableFrom)) return 200f;   // below the stock curve's first key (and NaN): never
-            // Between the first two stock keys the threshold swings through tens of degrees within a few m/s, too steep
-            // for the table; the exact function is used there (a band an aircraft only passes through).
-            if (speed < VaporTableSmoothFrom) return VaporAlphaThreshold(speed);
-            if (speed >= VaporTableTo)
-            {
-                if (float.IsNaN(vaporThresholdFlat)) vaporThresholdFlat = VaporAlphaThreshold(VaporTableTo + 1f);
-                return vaporThresholdFlat;
-            }
-            if (vaporThresholdTable == null)
-            {
-                vaporThresholdTable = new float[Mathf.RoundToInt((VaporTableTo - VaporTableFrom) / VaporTableStep) + 2];
-                for (int k = 0; k < vaporThresholdTable.Length; k++) vaporThresholdTable[k] = float.NaN;
-            }
-            float at = (speed - VaporTableFrom) / VaporTableStep;
-            int i = Mathf.Min((int)at, vaporThresholdTable.Length - 2);
-            float a = VaporTableNode(i), b = VaporTableNode(i + 1);
-            // Next to the "never" branch (stock threshold of 90 deg or more) the exact value is used, not a blend with it.
-            if (a >= VaporNever || b >= VaporNever) return VaporAlphaThreshold(speed);
-            return a + (b - a) * (at - i);
-        }
-
-        static float VaporRamp(float from, float to, float value) => Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(from, to, value));
-
-        static float FollowVapor(float current, float target, float dt) =>
-            Mathf.Lerp(current, target, 1f - Mathf.Exp(-dt / (target > current ? .10f : .18f)));
-
         static void StopVapor(ParticleSystem particles)
         {
             if (!particles) return;
@@ -2423,98 +2076,6 @@ namespace SuperBuccaneerS1A
             renderer.enabled = false;
             if (particles.isPlaying || particles.particleCount > 0)
                 particles.Stop(false, ParticleSystemStopBehavior.StopEmittingAndClear);
-        }
-
-        // accel and gravity are no longer used (the trigger is AoA); the parameters stay for the editor checks. A NaN
-        // altitude means "read it when needed".
-        void DriveWingVapor(Vector3 accel, Vector3 gravity, Vector3 velocity, float altitude, float dt)
-        {
-            bool play = Application.isPlaying;
-            // The tip trails and the cone are the game's own emitters; they are only ever stopped here, for the hangar
-            // preview or once their owner has left, so there is nothing to look at while neither can be the case.
-            if (!play || previewHeld || debrisBodies.Count != 0)
-            {
-                if (previewHeld) StopVapor(transonicVapor);
-                for (int i = 0; i < wingVortices.Length; i++)
-                {
-                    if (previewHeld || !vortexOwners[i] || !vortexOwners[i].IsChildOf(transform))
-                        StopVapor(wingVortices[i]);
-                }
-            }
-
-            float sqrSpeed = velocity.sqrMagnitude;
-            float air = 0f;
-            // Stock: never below the curve's first key (about 130 m/s).
-            if (sqrSpeed >= VaporTableFrom * VaporTableFrom)
-            {
-                float speed = Mathf.Sqrt(sqrSpeed);
-                float forward = Vector3.Dot(velocity, transform.forward);
-                // AoA in the pitch plane, either sign (stock takes |alpha|).
-                float aoa = Mathf.Abs(Mathf.Atan2(-Vector3.Dot(velocity, transform.up), forward) * Mathf.Rad2Deg);
-                float threshold = VaporAlphaThresholdCached(speed) + VaporAoaMargin;
-                if (aoa > threshold && forward > 0f)
-                {
-                    air = VaporRamp(threshold, threshold + VaporAoaBuild, aoa);
-                    if (float.IsNaN(altitude)) altitude = transform.position.y - LocalSeaY();
-                    air *= (1f - .85f * VaporRamp(0f, 8000f, altitude)) * (1f - VaporRamp(8000f, 11000f, altitude));
-                    if (float.IsNaN(air)) air = 0f;
-                }
-            }
-            // Nothing asked for, nothing showing, nobody lost: the common case costs only the lines above.
-            if (air <= 0f && vaporAllIdle && play && !previewHeld && debrisBodies.Count == 0) return;
-
-            bool seen = !play || visualHeight >= VaporMinScreenHeight;
-            bool allIdle = true;
-            foreach (var section in wingVapor)
-            {
-                if (section == null || !section.emitter) continue;
-                bool attached = !previewHeld && section.owner && (debrisBodies.Count == 0 && play || section.owner.IsChildOf(transform));
-                if (!attached)
-                {
-                    section.density = 0f;
-                    if (!section.idle || !play)
-                    {
-                        var idle = section.emitter.emission;
-                        idle.rateOverTime = 0f;
-                        StopVapor(section.emitter);
-                        section.idle = true;
-                    }
-                    continue;
-                }
-                float target = air;
-                section.density = FollowVapor(section.density, target, dt);
-                if (section.density < .001f && target < .001f) section.density = 0f;
-                UpdateVaporEmitter(section, velocity, seen);
-                if (!section.idle) allIdle = false;
-            }
-            vaporAllIdle = allIdle;
-        }
-
-        // As the native VaporEmitter runs a local-space emitter: turn it against the airflow (LookRotation(-velocity)) and keep
-        // it playing while triggered. Here the section's density sets the share of the stock rate. Puffs already out finish
-        // their stock 0.10-0.25 s life. An emitter with no vapor to show, or that no camera can see, is stopped once, its
-        // renderer goes off when its last puff has gone, and it is then left alone (idle) until there is vapor to show.
-        void UpdateVaporEmitter(WingVapor section, Vector3 velocity, bool seen)
-        {
-            var particles = section.emitter;
-            if (section.density < .01f || !seen)
-            {
-                if (section.idle && Application.isPlaying) return;
-                var renderer = section.renderer ? section.renderer : (section.renderer = particles.GetComponent<ParticleSystemRenderer>());
-                var off = particles.emission;
-                off.rateOverTime = 0f;
-                if (particles.isEmitting) particles.Stop(false, ParticleSystemStopBehavior.StopEmitting);
-                if (renderer.enabled && particles.particleCount == 0) renderer.enabled = false;
-                section.idle = !renderer.enabled && !particles.isEmitting;
-                return;
-            }
-            section.idle = false;
-            var shown = section.renderer ? section.renderer : (section.renderer = particles.GetComponent<ParticleSystemRenderer>());
-            var emission = particles.emission;
-            emission.rateOverTime = VaporRate * section.density;
-            if (velocity.sqrMagnitude > 1f) particles.transform.rotation = Quaternion.LookRotation(-velocity);
-            if (!shown.enabled) shown.enabled = true;
-            if (!particles.isEmitting) particles.Play(false);
         }
 
         void UpdateCrew()
@@ -3089,23 +2650,19 @@ namespace SuperBuccaneerS1A
             // 1.1.1 performance: every cached or event-driven state starts over when the aircraft is (re)enabled.
             cockpitViewedLast = false;
             gearStowedPosed = false;
-            vaporAllIdle = false;
             damageReadPending = detachDirty = breakDirty = true;
             selfHullSigned = crewIgnoreSigned = false;
             exhaustRateShown = null;
             reheatUnlit = null;
-            if (wingVapor != null) foreach (var section in wingVapor) if (section != null) section.idle = false;
         }
 
         System.Collections.Generic.List<AudioSource> repairedAudio;
 
         void Awake()
         {
-            InitializeAeroDimensions();
             // 0.35: audio sources the 0.34.6 prefab does not carry, built before the game's first use of them
             if (Application.isPlaying)
             {
-                GameCompat.BindMasslessParts(aircraft);       // before the first physics-mode switch unparents them
                 CaptureSpawnPoses();
                 CaptureDeck();
                 gameObject.AddComponent<SpawnRealign>().systems = this;
@@ -3261,7 +2818,7 @@ namespace SuperBuccaneerS1A
         }
 
         // 1.1.1 performance: every mass part's mass and detached flag, read once per physics step and shared by the mass
-        // sync, the wing loads and the root-impact rating (each read them all again). Each user keeps its own membership
+        // sync and the wing loads (each read them all again). Each user keeps its own membership
         // rule: the mass sync counts parts riding the root body, the other two every part still attached to the unit.
         public const float SimpleMassCentreInterval = .5f;
         float simpleTotalApplied = -1f, simpleCentreAt = -1f;
@@ -3311,9 +2868,8 @@ namespace SuperBuccaneerS1A
             if (!isSimple)
             {
                 // Complex Physics: root rb carries only the core AeroPart (dry core + core fuel + hardpoint stores).
-                // The 28 outer hit hulls carry their own dry + fuel mass on their own jointed Rigidbodies.
-                // Zero-mass parts in SetComplexPhysics() overwrite root rb.mass to 0 and ResetCenterOfMass(), so
-                // immediately restore core mass, core CoM, and scaled core inertia tensor.
+                // The 29 hit hulls carry their own dry + fuel mass on their own jointed Rigidbodies. SetComplexPhysics() ends with
+                // ResetCenterOfMass() and ResetInertiaTensor(), so put back the core's own centre and scaled inertia tensor.
                 float coreMass = Read(mass, massParts[0]);
                 if (coreMass < 100f || massCenters == null || massCenters.Length == 0 || !massCenters[0]) return;
                 Vector3 coreCoM = rb.transform.InverseTransformPoint(massCenters[0].position);
@@ -3324,7 +2880,7 @@ namespace SuperBuccaneerS1A
                 rb.mass = coreMass;
                 rb.centerOfMass = coreCoM;
                 rb.inertiaTensorRotation = Quaternion.identity;
-                rb.inertiaTensor = new Vector3(54000f, 80000f, 31000f) * scale;
+                rb.inertiaTensor = CoreInertia * scale;
                 massReady = true;
                 massWasSimple = false;
                 return;
@@ -3364,67 +2920,6 @@ namespace SuperBuccaneerS1A
             massWasSimple = true;
         }
 
-        // 1.0.3 impact damage on the root body (pilot: belly contacts "killed" the aircraft). Native AeroPart.OnCollisionEnter
-        // (0.34.6 IL) rates a contact as |impulse| / fixedDeltaTime / (rb.mass x 9.81) g against the part's own body, then
-        // deals (g - threshold) x multiplier. In Complex Physics the root body carries only the core (about 3.6 t dry), but a
-        // belly contact on it has to stop the whole jointed airframe (20-25 t), so the core and the parts riding the root read
-        // several times the real g. Each part on the root body gets threshold x ratio and multiplier / ratio, ratio = attached
-        // mass / root body mass, which rates the contact against the whole aircraft's weight: (g / ratio - threshold) x
-        // multiplier. In Simple Physics the root carries everything and the ratio is 1. Parts on their own body, or
-        // detached, keep their authored values. The core-impact mirror copies the corrected damage. Updated 4 times a second.
-        public const float RootImpactInterval = .25f;
-        Dictionary<Component, Vector2> impactBase;
-        Dictionary<Component, float> impactRatioApplied;
-        FieldInfo impactDamageField, impactThresholdField, impactMultiplierField, partRbField;
-        float rootImpactClock;
-        void ScaleRootImpactDamage()
-        {
-            rootImpactClock -= Time.fixedDeltaTime;
-            if (rootImpactClock > 0f) return;
-            rootImpactClock = RootImpactInterval;
-            if (mass == null || massParts == null || massParts.Length == 0 || !massParts[0]) return;
-            var root = GetComponent<Rigidbody>();
-            if (!root || root.mass <= 0f) return;
-            if (impactBase == null)
-            {
-                impactDamageField = Field(massParts[0], "impactDamage");
-                partRbField = Field(massParts[0], "rb");
-                var probe = impactDamageField?.GetValue(massParts[0]);
-                if (probe == null || partRbField == null) { impactBase = new Dictionary<Component, Vector2>(); return; }
-                impactThresholdField = probe.GetType().GetField("threshold", Fields);
-                impactMultiplierField = probe.GetType().GetField("multiplier", Fields);
-                impactBase = new Dictionary<Component, Vector2>();
-                impactRatioApplied = new Dictionary<Component, float>();
-                if (impactThresholdField == null || impactMultiplierField == null) return;
-                foreach (var p in massParts.Concat(damageParts ?? Array.Empty<Component>()))
-                {
-                    if (!p || impactBase.ContainsKey(p)) continue;
-                    var d = impactDamageField.GetValue(p);
-                    if (d == null) continue;
-                    impactBase[p] = new Vector2(Read(impactThresholdField, d), Read(impactMultiplierField, d));
-                    impactRatioApplied[p] = 1f;
-                }
-            }
-            if (impactBase.Count == 0) return;
-
-            ReadMasses();
-            float total = massAttachedNow;
-            float ratio = Mathf.Max(1f, total / root.mass);
-            foreach (var kv in impactBase)
-            {
-                var p = kv.Key;
-                if (!p || kv.Value.x <= 0f) continue;   // a threshold of 0 or less switches native impact damage off
-                bool onRoot = ReadRef(partRbField, p) as Rigidbody == root && !PartDetached(p);
-                float r = onRoot ? ratio : 1f;
-                if (Mathf.Abs(impactRatioApplied[p] - r) < .01f) continue;
-                var d = impactDamageField.GetValue(p);
-                if (d == null) continue;
-                WriteFloat(impactThresholdField, d, kv.Value.x * r);
-                WriteFloat(impactMultiplierField, d, kv.Value.y / r);
-                impactRatioApplied[p] = r;
-            }
-        }
-
         // 0.11.15 Annex carrier elevator shift: retired in 1.2.1 (code scan). The Annex carrier left the spawn hangars in
         // 0.11.35 (land hangars only), so the runtime shift never fired; it still reflected on the spawning hangar for the
         // first second of every spawn. The constants stay for the retired editor sweep (SuperBuccaneerCarrier).
@@ -3439,7 +2934,7 @@ namespace SuperBuccaneerS1A
             if (previewHeld) { FreezePreviewBodies(); UpdateCrewCapsule(); if (!PreviewAligning) PreviewSettle(Time.fixedDeltaTime); return; }
             UpdateSpawnHold();
             SyncAirframeMass(false);
-            ScaleRootImpactDamage();
+            if (rollFiltered && airframe) rollShare = RollScale(airframe.velocity.magnitude, rollReferenceSpeed, rollMaxScale, rollMinScale) / rollMaxScale;
             UpdateCrewCapsule();
             UpdateCrewlessAirframe();
             UpdateGearDoors();
@@ -4323,7 +3818,7 @@ namespace SuperBuccaneerS1A
             if (!levelInfo && Time.time >= levelSearchClock)
             {
                 levelSearchClock = Time.time + 2f;
-                levelInfo = FindObjectOfType(levelInfoType);
+                levelInfo = GameCompat.Single(levelInfoType);
             }
             var sun = levelInfo ? levelSun.GetValue(levelInfo) as Light : null;
             if (!sun) return false;
@@ -4653,7 +4148,7 @@ namespace SuperBuccaneerS1A
             missedThrottleNext = Time.time + .25f;
             try
             {
-                if (!bootHandler) bootHandler = FindObjectOfType(bootingField.DeclaringType) as Component;
+                if (!bootHandler) { var tac = GameCompat.TacScreen(aircraft); if (tac) bootHandler = tac.GetComponent(bootingField.DeclaringType); }
                 if (!bootHandler) return;
                 bootPilotField = bootPilotField ?? Field(bootHandler, "pilotState");
                 var state = bootPilotField?.GetValue(bootHandler); if (state == null) return;
@@ -4832,34 +4327,33 @@ namespace SuperBuccaneerS1A
             controlVisualRestRotations = controlVisuals.Select(v => v ? v.localRotation : Quaternion.identity).ToArray();
         }
 
-        public void DriveControls(float pitch, float roll, float yaw, float deltaTime, float airspeed = -1f)
+        // The game's own ControlSurface components turn the five hinges (1.3.9; editor: SuperBuccaneerControls). This turns the visible
+        // panels on them the rest of the way: more elevator at speed, where stability assist sends small commands, the ailerons'
+        // full travel at any speed, and their full droop with the flaps.
+        [NonSerialized] public float rollShare = 1f;   // of full aileron travel at this speed; SB3ControlsFilter multiplies the roll command by it
+        bool rollFiltered;
+        public void ShowControls(float pitch, float roll, float yaw, float deltaTime, float airspeed = -1f)
         {
             if (!airframe) airframe = GetComponent<Rigidbody>();
             if (airspeed < 0f) airspeed = airframe ? airframe.velocity.magnitude : 0f;
-            float rollScale = RollScale(airspeed, rollReferenceSpeed, rollMaxScale, rollMinScale);
-            // Stability Assist sends smaller pitch commands at speed. Make them readable on the model within the authored travel.
             float pitchVisualGain = Mathf.Lerp(1f, 2.5f, Mathf.InverseLerp(140f, 280f, airspeed));
-            float visiblePitch = Mathf.Clamp(pitch * pitchVisualGain, -1f, 1f);
+            float visiblePitch = Mathf.Clamp(pitch * pitchVisualGain, -1f, 1f), visibleRoll = Mathf.Clamp(roll / rollShare, -1f, 1f);
             var list = actuators ?? Array.Empty<Actuator>();
             if (controlVisualAngles == null || controlVisualAngles.Length != list.Length) controlVisualAngles = new float[list.Length];
             for (int i = 0; i < list.Length; i++)
             {
                 var actuator = list[i];
-                if (actuator == null || !actuator.hinge) continue;
-                if (debrisBodies.Count != 0 && !actuator.hinge.IsChildOf(transform)) continue;
-                float demand = pitch * actuator.pitch + roll * actuator.roll * rollScale + yaw * actuator.yaw;
-                actuator.angle = Mathf.MoveTowards(actuator.angle, demand, 75f * deltaTime);
-                actuator.hinge.localRotation = actuator.rest * Quaternion.AngleAxis(actuator.angle, Vector3.right);
                 var visual = controlVisuals != null && i < controlVisuals.Length ? controlVisuals[i] : null;
-                if (!visual || visual.parent != actuator.hinge) continue;
-                float shown = visiblePitch * actuator.pitch + roll * actuator.roll * rollMaxScale + yaw * actuator.yaw;
+                if (actuator == null || !actuator.hinge || !visual || visual.parent != actuator.hinge) continue;
+                if (debrisBodies.Count != 0 && !actuator.hinge.IsChildOf(transform)) continue;
+                float shown = visiblePitch * actuator.pitch + visibleRoll * actuator.roll * rollMaxScale + yaw * actuator.yaw;
                 controlVisualAngles[i] = Mathf.MoveTowards(controlVisualAngles[i], shown, 75f * deltaTime);
                 // Visible droop beyond the aerodynamic droop, about the same hinge axis (the actuator's X is the droop X).
                 float droopSign = 0f;
                 foreach (var link in trim ?? Array.Empty<Trim>())
                     if (link != null && link.droop == actuator.hinge.parent) droopSign = Mathf.Sign(link.droopAxis.x);
                 float droopExtra = (aileronDroopVisual - aileronDroopAero) * highLiftNow * droopSign;
-                var extra = Quaternion.AngleAxis(controlVisualAngles[i] - actuator.angle + droopExtra, Vector3.right);
+                var extra = Quaternion.Inverse(actuator.hinge.localRotation) * actuator.rest * Quaternion.AngleAxis(controlVisualAngles[i] + droopExtra, Vector3.right);
                 visual.localPosition = extra * controlVisualRestPositions[i];
                 visual.localRotation = extra * controlVisualRestRotations[i];
             }
@@ -4917,21 +4411,6 @@ namespace SuperBuccaneerS1A
             if (Mathf.Abs(camera.nearClipPlane - CockpitNearClip) < 1e-4f) return;
             camera.nearClipPlane = CockpitNearClip;
             nearClipCamera = camera;
-        }
-
-        public float airbrakeOpenRate = .75f, airbrakeCloseRate = 1.5f;
-        // 1.1.1 (pilot, 2026-12-01: "Pressing B shouldnt activate the airbrake midair, stock planes don't do that"): the airbrake
-        // opens only at zero throttle, as on stock aircraft; the Brake input is the wheel brake alone.
-        public static float TailBrakeTarget(float throttle) => throttle <= .001f ? 1f : 0f;
-
-        void UpdateTailBrake(float deltaTime)
-        {
-            var inputs = ReadRef(controlInputs, aircraft);
-            if (inputs == null || !brake || open == null) return;
-            float target = TailBrakeTarget(Read(throttle, inputs, 1f));
-            // 0.6.7 (pilot): deploy 50% slower, 1.5 -> 0.75 of full travel per second (0.67 s -> 1.33 s); retraction unchanged.
-            brakeExtension = Mathf.MoveTowards(brakeExtension, target, deltaTime * (target > brakeExtension ? airbrakeOpenRate : airbrakeCloseRate));
-            WriteFloat(open, brake, brakeExtension);
         }
 
         // Use each native engine's RPM, including idle and shutdown spool-down.
@@ -5000,7 +4479,7 @@ namespace SuperBuccaneerS1A
                 if (gearSettlePending) SettleGearWithoutGear();
                 UpdateCanopyCrack();
                 if (visualNear) UpdateWingFlex(Time.deltaTime);
-                UpdateWingVapor(Time.deltaTime);
+                StopLostVapor();
             }
             Gear drivingGear = null;
             var gearList = gears;
@@ -5010,7 +4489,6 @@ namespace SuperBuccaneerS1A
             if (drivingGear != null) gearRetraction = Read(fold, drivingGear.station, gearRetraction);
             float retraction = gearRetraction;
             float flapAmount = Mathf.Clamp01(Read(flap, highLift));
-            if (play) UpdateTailBrake(Time.deltaTime);
             UpdateBlc(flapAmount, play ? Time.deltaTime : 0f);
             UpdateRunwayFlaps(flapAmount, Time.deltaTime);
             float brakeOpen = Read(open, brake); AirbrakeOpen = brakeOpen;
@@ -5018,14 +4496,14 @@ namespace SuperBuccaneerS1A
             PoseHighLift(flapAmount);
             UpdateLamps(flapAmount, brakeOpen);
             if (play && viewed) UpdateAccelerometer(Time.deltaTime, viewEntered);
-            if (play) { UpdateOverhead(); UpdateLandingCamView(); hudTrim.Update(aircraft); }
+            if (play) { UpdateOverhead(); UpdateLandingCamView(); }
             UpdateBombBay();
             if (play) { UpdateBayScreen(); if (viewed) UpdateAltimeter(viewEntered); }
             var inputs = ReadRef(controlInputs, aircraft);
             if (inputs != null && play)
             {
                 float yawNow = Read(yawInput, inputs);
-                DriveControls(Read(pitchInput, inputs), Read(rollInput, inputs), yawNow, Time.deltaTime);
+                ShowControls(Read(pitchInput, inputs), Read(rollInput, inputs), yawNow, Time.deltaTime);
                 if (viewed)
                 {
                     AnimatePedals(yawNow);

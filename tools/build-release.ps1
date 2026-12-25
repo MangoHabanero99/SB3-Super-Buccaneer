@@ -20,7 +20,7 @@ if (-not (Test-Path $pkgPath)) { throw "$pkgPath not found. Run the Unity build 
 $pkg = Get-Item $pkgPath
 $bepinex = Join-Path $root "Unity\Blueprinter-Editor\Assets\Plugins\BepInEx (reference only)\BepInEx.dll"
 $unityEngine = "C:\Program Files (x86)\Steam\steamapps\common\Nuclear Option\NuclearOption_Data\Managed\UnityEngine.dll"
-$harmony = "C:\Program Files (x86)\Steam\steamapps\common\Nuclear Option\BepInEx\core\0Harmony.dll"   # HarmonyX, part of BepInEx: SuperBuccaneerAiLowPatch.cs (never shipped)
+$gameCode = "C:\Program Files (x86)\Steam\steamapps\common\Nuclear Option\NuclearOption_Data\Managed\Assembly-CSharp.dll"   # the game itself: SuperBuccaneerControlsFilter.cs (never shipped)
 $editorDll = Join-Path $root "Unity\Blueprinter-Editor\Assets\Blueprinter\Mods\Super Buccaneer S.1A\Plugins\SuperBuccaneer.Runtime.dll"
 
 $tmp = Join-Path ([IO.Path]::GetTempPath()) "superbuccaneer-release"
@@ -45,7 +45,7 @@ $sources = @((Get-ChildItem (Join-Path $PSScriptRoot "src\*.cs") | Where-Object 
 $credits = Join-Path $PSScriptRoot "CREDITS.txt"
 if (-not (Test-Path $credits)) { throw "$credits not found." }
 & (Join-Path $PSScriptRoot "build-runtime.ps1") -Source $sources -Out $out -Define "SUPER_BUCCANEER_RELEASE" `
-  -Reference $bepinex, $unityEngine, $harmony -Resource "$($pkg.FullName),$($pkg.Name)", "$credits,CREDITS.txt"
+  -Reference $bepinex, $unityEngine, $gameCode -Resource "$($pkg.FullName),$($pkg.Name)", "$credits,CREDITS.txt"
 if ($LASTEXITCODE -ne 0) { throw "Release compile failed ($LASTEXITCODE)." }
 
 # Checks in a child process, so no assembly stays loaded and the file is not locked.
@@ -55,7 +55,6 @@ $ErrorActionPreference = "Stop"
 $m = "C:\Program Files (x86)\Steam\steamapps\common\Nuclear Option\NuclearOption_Data\Managed"
 foreach ($d in Get-ChildItem $m -Filter *.dll) { try { if ($d.Name -notmatch '^(mscorlib|System|netstandard)') { $null = [Reflection.Assembly]::LoadFrom($d.FullName) } } catch {} }
 $null = [Reflection.Assembly]::LoadFrom($bepinex)
-$null = [Reflection.Assembly]::LoadFrom("C:\Program Files (x86)\Steam\steamapps\common\Nuclear Option\BepInEx\core\0Harmony.dll")
 $a = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($dll))
 $fail = @()
 if ($a.GetName().Name -ne "SuperBuccaneer.Runtime") { $fail += "assembly name is $($a.GetName().Name)" }

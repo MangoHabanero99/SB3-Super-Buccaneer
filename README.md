@@ -36,7 +36,7 @@ To update, replace the old `SB-3_Super_Buccaneer_<version>.dll` with the new one
 The single DLL holds the aircraft's code and its Blueprinter package. Blueprinter finds the package inside the DLL when the game loads. Check `BepInEx\LogOutput.log` or `Player.log` for:
 
 ```
-Super Buccaneer S.1A 1.3.8: runtime loaded, package SuperBuccaneerS1A_1.3.8.nobp embedded.
+Super Buccaneer S.1A 1.3.9: runtime loaded, package SuperBuccaneerS1A_1.3.9.nobp embedded.
 ```
 
 ## What's in it
@@ -50,7 +50,7 @@ Super Buccaneer S.1A 1.3.8: runtime loaded, package SuperBuccaneerS1A_1.3.8.nobp
   - Lower screens: an airframe page (control surfaces, nozzles, airbrake, landing gear), a navball, and a flight telemetry page.
   - Canopy frame: weapon and ammo, flares or jammer power, and laser readouts.
   - Bay screen: a bomb-bay camera that comes on when the bay is used.
-  - Landing lights on the windscreen: slow, on speed and fast, matching the HUD, and a HOOK light when the tail hook is down.
+  - Angle of attack lights on the windscreen: slow, on speed and fast, in the HUD's own symbol, and a HOOK light when the tail hook is down.
   - Warnings: MSL missile-warning panels, an RWR lamp with a lock tone, and engine fire lamps. The screens turn blue when the nose breaks off.
 - **Fuel:** 6,000 kg internal.
 - **Lights and markings:** green formation light strips like the stock jets' (lit with the gear down or by the nav-light key), static dischargers, and service stencils on every livery.
@@ -84,4 +84,4 @@ The DLL's code is all in [`src`](src). [`BUILDING.md`](BUILDING.md) explains how
 
 **Takeoff music.** The takeoff music inside the release DLL is not covered by the reservation above. It is David KBD's recording, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (see Credits).
 
-**Game content.** Nuclear Option and its assets belong to Shockfront Studios. All game content the mod uses (materials, textures, shaders, the pilots, the ejection seats, the tail hook and the HUD) is loaded from your own copy of the game through Blueprinter, not shipped.
+**Game content.** Nuclear Option and its assets belong to Shockfront Studios. All game content the mod uses (materials, textures, shaders, the pilots, the ejection seats and the HUD) is loaded from your own copy of the game through Blueprinter, not shipped.

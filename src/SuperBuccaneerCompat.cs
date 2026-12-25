@@ -126,34 +126,44 @@ namespace SuperBuccaneerS1A
             return copy;
         }
 
-        // Stock aircraft to copy from, the T/A-30 trainer (the SB-3's 0.34.6 engine donor) first. Each source is taken from the
-        // first of them that has it: the trainer has no afterburner and no distant engine source.
+        // Stock aircraft to copy from, by key. Each source is taken from the first that has it: the trainer (the SB-3's 0.34.6 engine
+        // donor) has no afterburner and no distant engine source, and one source only the UFO has (2026-12-18 log).
+        static readonly string[] DonorKeys = { "trainer", "UFO", "Fighter1" };
         static System.Collections.Generic.List<Component> donors;
 
         static System.Collections.Generic.List<Component> Donors(Component aircraft)
         {
             if (donors != null) return donors;
-            donors = new System.Collections.Generic.List<Component>();
-            var encyclopedia = aircraft.GetType().Assembly.GetType("Encyclopedia", false);
-            var instance = encyclopedia?.GetProperty("i", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(null, null);
-            var list = Get<System.Collections.IEnumerable>(instance, "aircraft");
-            if (list == null) { donors = null; return new System.Collections.Generic.List<Component>(); }
-            foreach (var definition in list)
+            var found = new System.Collections.Generic.List<Component>();
+            foreach (var key in DonorKeys)
             {
-                var prefab = Get<GameObject>(definition, "unitPrefab");
-                if (!prefab) continue;
-                var donor = prefab.GetComponent(aircraft.GetType());
-                var jet = donor ? FirstJet(donor) : null;
-                if (jet == null) continue;
-                // Donors are chosen by having the 0.35 sources, not by name: a prefab built for 0.34.6 (ours, the A-55B, anyone
-                // else's mod jet) has none of the aircraft's air-noise sources and none of the engine's spool / intake sources,
-                // so it drops out whoever made it. A stock 0.35 prefab needs only one of them: requiring both the turbine air and
-                // the spool source dropped the stock UFO, the only donor of one source (13 -> 12 built, 2026-12-18 log).
-                if (!System.Linq.Enumerable.Any(AircraftSources, n => Get<AudioSource>(donor, n)) &&
-                    !Get<AudioSource>(jet, "turbineSpoolAudio") && !Get<AudioSource>(jet, "turbineIntakeAudio")) continue;
-                if (Get<string>(definition, "code") == "T/A-30") donors.Insert(0, donor); else donors.Add(donor);
+                var prefab = Get<GameObject>(AircraftBy(key), "unitPrefab");
+                var donor = prefab ? prefab.GetComponent(aircraft.GetType()) : null;
+                if (donor && FirstJet(donor)) found.Add(donor);
             }
-            return donors;
+            if (found.Count > 0) donors = found;   // none: the encyclopedia is not loaded yet
+            return found;
+        }
+
+        /// <summary>An aircraft definition by its key; null while the encyclopedia is not loaded or has none.</summary>
+        static UnityEngine.Object AircraftBy(string jsonKey)
+        {
+            var instance = Type.GetType("Encyclopedia, Assembly-CSharp", false)?.GetProperty("i", AnyStatic)?.GetValue(null, null);
+            if (Get<System.Collections.IEnumerable>(instance, "aircraft") is System.Collections.IEnumerable list)
+                foreach (var d in list) if (d is UnityEngine.Object o && o && Get<string>(d, "jsonKey") == jsonKey) return o;
+            return null;
+        }
+        const BindingFlags AnyStatic = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+
+        /// <summary>The game's one object of a type that is a scene singleton (its static `i`), or null.</summary>
+        internal static UnityEngine.Object Single(Type type) => type?.BaseType?.GetField("i", AnyStatic)?.GetValue(null) as UnityEngine.Object;
+
+        /// <summary>The tac screen the game has made for this aircraft's own cockpit (Cockpit.tacScreen), or null.</summary>
+        internal static Component TacScreen(Component aircraft)
+        {
+            var part = Get<Component>(aircraft, "cockpit"); var type = Type.GetType("Cockpit, Assembly-CSharp", false);
+            var tac = part && type != null ? Get<Component>(part.GetComponentInChildren(type, true), "tacScreen") : null;
+            return tac ? tac : null;
         }
 
         static Component FirstJet(Component aircraft)
@@ -312,134 +322,6 @@ namespace SuperBuccaneerS1A
             for (int i = doppler.Count - 1; i >= 0; i--) if (!(doppler[i] as AudioSource)) doppler.RemoveAt(i);
             if (built != null) foreach (var source in built) if (source && !doppler.Contains(source)) doppler.Add(source);
         }
-        // ---- Simplified-physics lift point (0.35, pilot's log 2026-12-17: 90,350 "trying to apply force ... at too great a
-        // distance" lines, then an SB-3 at 1e13 m) ----
-        // AeroPart.centerOfLift is our lever arm from the aircraft's centre of mass to the surface, in metres in the lift
-        // transform's axes (SuperBuccaneerBuilder.Area). The job takes a copy once, in GetOrCreateJobField (from
-        // AeroPart_OnInitialize), and turns it into torque by rotation only (AeroJob_Math: force x -(rotation * arm)), as
-        // intended. 0.35 Simplified physics (AeroPart.ApplyJobFields, simplePhysics) instead reads the component's field live
-        // and pushes the root body at liftNormal.TransformPoint(centerOfLift): that point takes the lift transform's scale
-        // (ours sit under the model's 100x import, so a 6 m arm landed 600 m out), and even at scale 1 it would add the arm to a
-        // point that already is the surface. The game logs the distance but applies the force anyway.
-        // Fix: once the game has made a part's job copy (AeroPart_OnInitialize, run from Unit.onInitialize), zero the
-        // component's field: the complex job keeps its arm; the simplified push lands on liftNormal.position, which is the
-        // right moment about the root body. Never create the job copy ourselves: OnInitialize sets airfoilID just before it
-        // creates the copy, and an early copy kept the wrong airfoil (1.3.3 first try: every AI SB-3 tore apart at spawn).
-        // Systems calls this from Start and again from Unit.onInitialize (subscribed in Start, so after every AeroPart's own
-        // handler). Returns how many arm-carrying parts still have no job (remote copies never get one).
-        static FieldInfo liftArm, liftJobFields;
-        static PropertyInfo liftJobCreated;
-        public static int SplitLiftArm(System.Collections.Generic.IList<Component> parts, ref int moved)
-        {
-            int waiting = 0;
-            try
-            {
-                if (parts == null || parts.Count == 0 || !parts[0]) return 0;
-                if (liftArm == null)
-                {
-                    for (var t = parts[0].GetType(); t != null && (liftArm == null || liftJobFields == null); t = t.BaseType)
-                    {
-                        liftArm = liftArm ?? t.GetField("centerOfLift", Declared);
-                        liftJobFields = liftJobFields ?? t.GetField("JobFields", Declared);
-                    }
-                    liftJobCreated = liftJobFields?.FieldType.GetProperty("IsCreated", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-                    if (liftArm == null || liftArm.FieldType != typeof(Vector3) || liftJobCreated == null)
-                    { liftArm = null; Debug.LogWarning("[Buccaneer] 0.35 lift arm: AeroPart fields not found; Simplified physics keeps the scaled lift point."); return 0; }
-                }
-                foreach (var part in parts)
-                {
-                    if (!part || (Vector3)liftArm.GetValue(part) == Vector3.zero) continue;
-                    if (!(bool)liftJobCreated.GetValue(liftJobFields.GetValue(part), null)) { waiting++; continue; }
-                    liftArm.SetValue(part, Vector3.zero);
-                    moved++;
-                }
-            }
-            catch (Exception e) { Debug.LogWarning("[Buccaneer] 0.35 lift arm failed: " + e.Message); }
-            return waiting;
-        }
-
-        // ---- Massless parts (0.35) ----
-        // 0.34.6 AeroPart.CreateRB left a part alone when it had no mass (it rode its parent's body). 0.35 CreateRB first
-        // unparents every attached AeroPart (SetParent(null)) and only then gives the massed ones a Rigidbody; a massless part
-        // is left standing in the world and writes its zero mass, damping and centre of mass onto the root body it shares.
-        // The SB-3 has massless lift and control parts (the "Hinge native" control surfaces, wing physics, the all-moving
-        // tailplane), the fuselage hull, the engines and nozzles, the nose and the gear stations. Each is put back under its
-        // authored parent at every physics-mode switch (Aircraft.onSetPhysicsLod, fired after the switch in complex mode and
-        // before the merge in simple mode, and by the spawn-menu preview).
-        const int HingeJointFlag = 20;   // 0.35 CreateJoints: solverIterations at or above this builds a HingeJoint
-
-        sealed class RidingPart
-        {
-            internal Component part;
-            internal Transform parent;
-            internal Vector3 position;
-            internal Quaternion rotation;
-            internal Vector3 scale;
-        }
-
-        public static void BindMasslessParts(Component aircraft)
-        {
-            if (!aircraft) return;
-            var aeroType = aircraft.GetType().Assembly.GetType("AeroPart", false);
-            var physicsEvent = aircraft.GetType().GetEvent("onSetPhysicsLod", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-            if (aeroType == null || physicsEvent == null) return;                // 0.34.6: CreateRB leaves massless parts alone
-            var root = aircraft.GetComponent(aeroType);
-            var riders = new System.Collections.Generic.List<RidingPart>();
-            foreach (var part in aircraft.GetComponentsInChildren(aeroType, true))
-            {
-                if (part == root || Get<float>(part, "mass") != 0f || !part.transform.parent) continue;
-                riders.Add(new RidingPart { part = part, parent = part.transform.parent, position = part.transform.localPosition, rotation = part.transform.localRotation, scale = part.transform.localScale });
-            }
-            // 0.35 AeroPart.CreateJoints treats PartJoint.solverIterations >= 20 as "make a sprung HingeJoint" (spring
-            // iterations x 100, damper iterations x 0.5, break force x 100, unbreakable torque); 0.34.6 built the same fixed
-            // joint for every value and only copied a value other than 6 to the part's body. The SB-3's 26 main structural
-            // joints carry 22 (the perf pass's solver count), so 0.35 turned the airframe into weak unbreakable hinges that
-            // flail and fling sections in a crash. They are set to 19 before the first switch, and each switch to complex
-            // physics puts the authored count back on the part's body, which is all 0.34.6 did with it.
-            var iterations = new System.Collections.Generic.List<(Component part, int count)>();
-            foreach (var part in aircraft.GetComponentsInChildren(aeroType, true))
-            {
-                int highest = 0;
-                var joints = Get<Array>(part, "joints");
-                if (joints != null)
-                    foreach (var joint in joints)
-                    {
-                        if (joint == null) continue;
-                        int count = Get<int>(joint, "solverIterations");
-                        if (count < HingeJointFlag) continue;
-                        highest = Math.Max(highest, count);
-                        Set(joint, "solverIterations", HingeJointFlag - 1);
-                    }
-                if (highest != 0) iterations.Add((part, highest));
-            }
-            if (riders.Count == 0 && iterations.Count == 0) return;
-            Action restore = () =>
-            {
-                foreach (var rider in riders)
-                {
-                    if (!rider.part || !rider.parent || PartDetached(rider.part)) continue;
-                    var t = rider.part.transform;
-                    if (t.parent == rider.parent) continue;
-                    t.SetParent(rider.parent, false);
-                    t.localPosition = rider.position;
-                    t.localRotation = rider.rotation;
-                    // CreateRB unparents with worldPositionStays, which turns the local scale into the world scale (x100 under
-                    // the FBX nodes); SetParent(.., false) keeps it, so the authored scale has to be put back too.
-                    t.localScale = rider.scale;
-                }
-                // The root body's mass, centre of mass and inertia are put back by Systems' mass pass (it already undid the
-                // same zero-mass overwrite in 0.34.6), so only the transforms are restored here.
-                if (Get<bool>(aircraft, "simplePhysics")) return;
-                foreach (var (part, count) in iterations)
-                {
-                    var body = part ? Get<Rigidbody>(part, "rb") : null;
-                    if (body && body.gameObject == part.gameObject && body.solverIterations < count) body.solverIterations = count;
-                }
-            };
-            physicsEvent.AddEventHandler(aircraft, restore);
-            Debug.Log("[Buccaneer] 0.35 physics: " + riders.Count + " massless parts ride their authored parent through physics-mode switches; " + iterations.Count + " parts keep fixed joints (solver iterations restored on their bodies).");
-        }
-
         // ---- Cockpit warning lights (0.35) ----
         // 0.35 CockpitWarningLights.Update lights a terrain-warning lamp (terrainWarningRenderer) and needs a warning clip;
         // with no lamp it throws every frame before it reaches the missile-warning lights. The SB-3 cockpit has no such lamp
@@ -522,24 +404,7 @@ namespace SuperBuccaneerS1A
             }
             if (slots != 0) Debug.Log("[Buccaneer] 0.35 stock textures: filled " + slots + " empty slots (and took the stock values) on " + materials + " materials from " + string.Join(", ", donorNames) + ".");
         }
-        // ---- Default loadout (0.35) ----
-        // 0.34.6 took AircraftParameters.loadouts[1] (Loadout.weapons, one WeaponMount per hardpoint set) as the default; 0.35
-        // has one AircraftParameters.DefaultPlayerLoadout (Loadout._mounts = InspectorMount { WeaponMount, CargoLoad }, read
-        // through Loadout.mounts = runtimeMounts, built lazily from _mounts). The 0.34.6-built parameters arrive with it empty,
-        // so once Blueprinter has put the SB-3 in the encyclopedia it is rebuilt here (polled by the BepInEx plugin). One line
-        // per hardpoint set by its mount asset name; a set not listed starts empty. Keep in step with
-        // SuperBuccaneerReview.DefaultLoadout (editor).
         const string JsonKey = "SuperBuccaneerS1A_Local";
-        static readonly (string set, string mount)[] DefaultLoadout =
-        {
-            ("Weapon Bay", "SuperBuccaneer_bomb_500_internalx4_flat"),
-            ("Inner Wing Pylons", "SuperBuccaneer_AGM_heavy_triple"),
-            ("Middle Wing Pylons", "SuperBuccaneer_Rocket2_4Podx3"),
-            ("Outer Left Wing Pylon", "SuperBuccaneer_AGM1_double"),
-            ("Outer Right Wing Pylon", "SuperBuccaneer_AGM1_double"),
-            ("Tail Hook", "SuperBuccaneer_TailHook"),
-        };
-        static UnityEngine.Object loadoutDoneFor;
 
         // ---- physical HUD extras (0.35, 1.3.3) ----
         // Pilot, 2026-12-17 (relayed by the SB-10 session, confirmed here: "Yes"): "can you also ensure the HUD is part of the
@@ -548,108 +413,27 @@ namespace SuperBuccaneerS1A
         // last boot line, {hud_start}) shows it again with the loading screen's startup animation. The loading screen comes with
         // AircraftParameters.physicalHUDExtras (new in 0.35; Aircraft.SetupLocalPlayerAndUI instantiates it, else Resources
         // "<aircraftName>_PhysicalHUDExtras"). Ours were authored on 0.34.6: the field is empty and "Super Buccaneer S.1A" has no
-        // resource, so the boot never touched the HUD. Our parameters take the physical extras of the stock jet whose legacy
-        // HUDExtras we already use (Fighter1's; by name if no match), set before a spawn reads them. One log line.
+        // resource, so the boot never touched the HUD. Our parameters take the physical extras of the FS-12, whose legacy
+        // HUDExtras we already use, set before a spawn reads them. One log line.
         static UnityEngine.Object hudExtrasDoneFor;
         /// <summary>The SB-3's AircraftParameters, once FillPhysicalHudExtras has met them in the encyclopedia.</summary>
         internal static UnityEngine.Object OwnParameters() => hudExtrasDoneFor;
         const string HudDonor = "Fighter1";
 
-        /// <summary>Gives the SB-3's parameters a stock jet's physical HUD extras when it has none; true when nothing is left to do.</summary>
+        /// <summary>Gives the SB-3's parameters the FS-12's physical HUD extras when it has none; true when nothing is left to do.</summary>
         public static bool FillPhysicalHudExtras()
         {
-            var encyclopedia = Type.GetType("Encyclopedia, Assembly-CSharp", false);
-            var instance = encyclopedia?.GetProperty("i", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(null, null);
-            var list = Get<System.Collections.IEnumerable>(instance, "aircraft");
-            if (list == null) return false;
-            UnityEngine.Object ours = null;
-            var others = new System.Collections.Generic.List<UnityEngine.Object>();
-            foreach (var definition in list)
-            {
-                var parameters = Get<UnityEngine.Object>(definition, "aircraftParameters");
-                if (!parameters) continue;
-                if (Get<string>(definition, "jsonKey") == JsonKey) ours = parameters; else others.Add(parameters);
-            }
-            if (!ours) return false;
+            var ours = Get<UnityEngine.Object>(AircraftBy(JsonKey), "aircraftParameters"); if (!ours) return false;
             if (ours == hudExtrasDoneFor) return true;
             var field = Fld(ours.GetType(), "physicalHUDExtras");
-            if (field == null || field.GetValue(ours) as GameObject) { hudExtrasDoneFor = ours; return true; }   // 0.34.6, or authored
-            var legacy = Get<GameObject>(ours, "HUDExtras");
-            UnityEngine.Object donor = null;
-            foreach (var p in others) if (legacy && Get<GameObject>(p, "HUDExtras") == legacy && field.GetValue(p) as GameObject) { donor = p; break; }
-            if (!donor) foreach (var p in others) if (Get<string>(p, "aircraftName") == HudDonor) { donor = p; break; }
-            if (!donor) return false;                                    // the stock jets are not in the encyclopedia yet
-            var extras = field.GetValue(donor) as GameObject;
-            string name = Get<string>(donor, "aircraftName") ?? HudDonor;
-            if (!extras) extras = Resources.Load<GameObject>(name + "_PhysicalHUDExtras") ?? Resources.Load<GameObject>("PhysicalHUDExtras/" + name + "_PhysicalHUDExtras");
-            hudExtrasDoneFor = ours;
-            if (!extras) { Debug.LogWarning("[Buccaneer] 0.35 physical HUD: no stock extras found; the boot cannot start the physical HUD."); return true; }
-            field.SetValue(ours, extras);
-            Debug.Log($"[Buccaneer] 0.35 physical HUD: {name}'s extras ({extras.name}); the boot hides the HUD and starts it at the last line.");
-            return true;
-        }
-        /// <summary>Fills the SB-3's DefaultPlayerLoadout once its definition is in the encyclopedia; true when nothing is left to do.</summary>
-        public static bool ApplyDefaultLoadout()
-        {
-            var encyclopedia = Type.GetType("Encyclopedia, Assembly-CSharp", false);
-            var instance = encyclopedia?.GetProperty("i", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(null, null);
-            var list = Get<System.Collections.IEnumerable>(instance, "aircraft");
-            if (list == null) return false;
-            foreach (var definition in list)
+            if (field != null && !(field.GetValue(ours) as GameObject))   // neither 0.34.6 nor authored
             {
-                if (Get<string>(definition, "jsonKey") != JsonKey) continue;
-                var parameters = Get<UnityEngine.Object>(definition, "aircraftParameters");
-                var prefab = Get<GameObject>(definition, "unitPrefab");
-                if (!parameters || !prefab) return false;
-                if (parameters == loadoutDoneFor) return true;
-                var fDefault = Fld(parameters.GetType(), "DefaultPlayerLoadout");
-                if (fDefault == null) { loadoutDoneFor = parameters; return true; }           // 0.34.6: loadouts[1] still works
-                var loadout = fDefault.GetValue(parameters);
-                if (loadout == null) { loadout = Activator.CreateInstance(fDefault.FieldType); fDefault.SetValue(parameters, loadout); }
-                var fInspector = Fld(loadout.GetType(), "_mounts");
-                var fRuntime = Fld(loadout.GetType(), "runtimeMounts");
-                var inspector = fInspector?.GetValue(loadout) as System.Collections.IList;
-                if (inspector == null || fRuntime == null) { loadoutDoneFor = parameters; return true; }
-                foreach (var entry in inspector) if (Get<UnityEngine.Object>(entry, "WeaponMount")) { loadoutDoneFor = parameters; return true; }   // authored for 0.35
-
-                var asm = parameters.GetType().Assembly;
-                var managerType = asm.GetType("WeaponManager", false);
-                var manager = managerType == null ? null : prefab.GetComponentInChildren(managerType, true);
-                var sets = Get<Array>(manager, "hardpointSets");
-                if (sets == null) return false;
-                var inspectorType = inspector.GetType().GetGenericArguments()[0];
-                var runtime = (System.Collections.IList)Activator.CreateInstance(fRuntime.FieldType);
-                var mountType = runtime.GetType().GetGenericArguments()[0];
-                var weaponMountType = asm.GetType("WeaponMount", false);
-                var mountCtor = weaponMountType == null ? null : mountType.GetConstructor(new[] { weaponMountType });
-                var empty = mountType.GetField("Empty", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(null) ?? Activator.CreateInstance(mountType);
-                var fInspectorMount = inspectorType.GetField("WeaponMount", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-                if (mountCtor == null || fInspectorMount == null) { loadoutDoneFor = parameters; return true; }
-                inspector.Clear();
-                int filled = 0;
-                var missing = new System.Collections.Generic.List<string>();
-                foreach (var set in sets)
-                {
-                    string setName = Get<string>(set, "name"), want = null;
-                    foreach (var line in DefaultLoadout) if (line.set == setName) { want = line.mount; break; }
-                    UnityEngine.Object pick = null;
-                    if (want != null && Get<System.Collections.IEnumerable>(set, "weaponOptions") is System.Collections.IEnumerable options)
-                        foreach (var option in options)
-                            if (option is UnityEngine.Object o && o && o.name == want) { pick = o; break; }
-                    if (want != null && !pick) missing.Add(setName + ": " + want);
-                    var entry = Activator.CreateInstance(inspectorType);
-                    fInspectorMount.SetValue(entry, pick);
-                    inspector.Add(entry);
-                    runtime.Add(pick ? mountCtor.Invoke(new object[] { pick }) : empty);
-                    if (pick) filled++;
-                }
-                fRuntime.SetValue(loadout, runtime);
-                loadoutDoneFor = parameters;
-                Debug.Log("[Buccaneer] 0.35 default loadout: " + filled + " of " + sets.Length + " hardpoint sets filled" +
-                          (missing.Count > 0 ? "; not offered: " + string.Join("; ", missing.ToArray()) : "") + ".");
-                return true;
+                var donor = Get<UnityEngine.Object>(AircraftBy(HudDonor), "aircraftParameters"); if (!donor) return false;
+                var extras = field.GetValue(donor) as GameObject; if (extras) field.SetValue(ours, extras);
+                if (extras) Debug.Log($"[Buccaneer] 0.35 physical HUD: the FS-12's extras ({extras.name}); the boot hides the HUD and starts it at the last line.");
+                else Debug.LogWarning("[Buccaneer] 0.35 physical HUD: no stock extras found; the boot cannot start the physical HUD.");
             }
-            return false;
+            hudExtrasDoneFor = ours; return true;
         }
 
         // ---- Stock assets 0.35 renamed (2026-12-21 ship review) ----

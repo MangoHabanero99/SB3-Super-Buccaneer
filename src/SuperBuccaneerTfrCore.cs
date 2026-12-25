@@ -1,5 +1,5 @@
 // The flying part of the AI's low flight (the A-55B's A55BTfrCore, SB-3 copy): scans the ground ahead and turns TfrLaw's answer into the
-// pitch command that goes in before the fly-by-wire (SuperBuccaneerAiLowPatch). One for each aircraft, owned by AiLow.
+// pitch command that goes in before the fly-by-wire (SB3ControlsFilter). One for each aircraft, owned by AiLow.
 using System;
 using System.Reflection;
 using UnityEngine;

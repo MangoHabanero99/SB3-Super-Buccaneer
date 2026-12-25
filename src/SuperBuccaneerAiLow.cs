@@ -4,7 +4,7 @@
 // is clear (why the earlier SB-3 attempts did not hold it: WIP SB-3 AI.md). Heights and exceptions are AiLowLaw's. The throttle is the
 // game's. Taxi, takeoff and landing are the game's own, and so is everything with the gear down, slow, with the radar or the
 // fly-by-wire lost (a lost crew capsule switches that off), or at a player's hand. Runs only where the aircraft is simulated (the
-// host), from AiLowPatch. Added to every SB-3 by Systems.Start.
+// host), from SB3ControlsFilter. Added to every SB-3 by Systems.Start.
 using System;
 using System.Collections.Generic;
 using System.Linq.Expressions;
@@ -18,7 +18,7 @@ namespace SuperBuccaneerS1A
         const float LeastSpeed = 130f;      // m/s; under this the game flies it
         const BindingFlags Any = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
 
-        internal static readonly Dictionary<object, AiLow> ByFilter = new Dictionary<object, AiLow>(new Same());     // read by the patch
+        internal static readonly Dictionary<object, AiLow> ByFilter = new Dictionary<object, AiLow>(new Same());     // read by SB3ControlsFilter
         sealed class Same : IEqualityComparer<object>      // the object itself, without Unity's own comparison
         {
             bool IEqualityComparer<object>.Equals(object a, object b) => ReferenceEquals(a, b);
@@ -71,13 +71,13 @@ namespace SuperBuccaneerS1A
                 try
                 {
                     Bind(aircraft.GetType().Assembly);
-#if SUPER_BUCCANEER_RELEASE
-                    AiLowPatch.Install();
-#endif
                 }
                 catch (Exception e) { broken = true; enabled = false; ByFilter.Clear(); Warn(e); return; }      // a changed game: no SB-3 flies low
                 autopilot = fAutopilot.GetValue(aircraft); pilot = fPilots.GetValue(aircraft) is Array p && p.Length > 0 ? p.GetValue(0) : null;
                 if (autopilot == null || pilot == null || !(fFilter.GetValue(aircraft) is Component filter) || !filter) { if (now - firstTry > GiveUpAfter) enabled = false; return; }
+#if SUPER_BUCCANEER_RELEASE
+                OwnFilter.Put(aircraft);
+#endif
                 core = new TfrCore(aircraft);
                 ByFilter[core.Filter] = this; enabled = false;
             }
@@ -87,7 +87,7 @@ namespace SuperBuccaneerS1A
         static void Warn(Exception e) => Debug.LogWarning("[Buccaneer] AI low flight off, the game's own AI flies: " + e.Message);
         void OnDestroy() { if (core != null && ByFilter.TryGetValue(core.Filter, out var me) && ReferenceEquals(me, this)) ByFilter.Remove(core.Filter); }
 
-        // before the fly-by-wire, after the game's autopilot has written its stick (AiLowPatch)
+        // before the fly-by-wire, after the game's autopilot has written its stick (SB3ControlsFilter)
         internal void Steer(object inputs, Rigidbody body)
         {
             if (!aircraft || inputs == null || !body) return;

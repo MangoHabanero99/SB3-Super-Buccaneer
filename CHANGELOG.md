@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.3.9
+
+Requires Nuclear Option 0.35 and Blueprinter 2.2.0 or newer.
+
+Cockpit
+- Redesigned buttons, knobs, switches and guards all around the cockpit
+- Angle of attack lights on the windscreen now have the same symbol as the HUD
+- The three lower screens sit flatter on the dash, level with the main screen
+
+Tail hook
+- New hook and bracket with a hinge pin and worn paint. The old one hung loose between its holders
+
+Flight
+- Hard contacts now damage each section by the game's own rules, as on the stock jets
+- The airbrake takes 1.3 seconds to open or close
+- Vapour over the wings needs a slightly harder pull before it shows
+
+Looks
+- Dark squares on the belly at both ends of the bomb bay, and dark strut doors, now match the skin around them
+- A new loading screen: the SB-3 leaving the Hyperion Class Carrier
+
+Under the hood
+- The AI's low flight runs in the aircraft's own flight control code; the mod no longer patches the game
+
 ## 1.3.8
 
 Requires Nuclear Option 0.35 and Blueprinter 2.2.0 or newer.

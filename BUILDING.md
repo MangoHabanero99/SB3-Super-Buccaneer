@@ -15,7 +15,7 @@ The release is a single BepInEx plugin, `SuperBuccaneer.Runtime.dll`, published 
 | `MasterScreen`, `LowerScreens`, `Telemetry`, `Readouts`: the cockpit screens, drawn as sharp pages over the glass by `ScreenPage`; `PlanSection` is the damage picture's outline | [`src/SuperBuccaneerMasterScreen.cs`](src/SuperBuccaneerMasterScreen.cs), [`LowerScreens`](src/SuperBuccaneerLowerScreens.cs), [`Telemetry`](src/SuperBuccaneerTelemetry.cs), [`Readouts`](src/SuperBuccaneerReadouts.cs), [`ScreenPage`](src/SuperBuccaneerScreenPage.cs), [`PlanSections`](src/SuperBuccaneerPlanSections.cs) |
 | `NozzleFlaps`: the variable engine nozzle | [`src/SuperBuccaneerNozzleFlaps.cs`](src/SuperBuccaneerNozzleFlaps.cs) |
 | `HookAssist`: lowers the tail hook and keeps the cable from slamming the nose down, and sends the hook off with a lost tail | [`src/SuperBuccaneerHookAssist.cs`](src/SuperBuccaneerHookAssist.cs) |
-| `AiLow`: the AI's low flight. `AiLowLaw` picks the height, `TfrLaw` and `TfrCore` hold it, `AiLowPatch` is the mod's one Harmony patch: a prefix on `ControlsFilter.Filter` that acts only for an SB-3 flown by the AI | [`src/SuperBuccaneerAiLow.cs`](src/SuperBuccaneerAiLow.cs), [`AiLowLaw`](src/SuperBuccaneerAiLowLaw.cs), [`TfrLaw`](src/SuperBuccaneerTfrLaw.cs), [`TfrCore`](src/SuperBuccaneerTfrCore.cs), [`AiLowPatch`](src/SuperBuccaneerAiLowPatch.cs) |
+| `AiLow`: the AI's low flight. `AiLowLaw` picks the height, `TfrLaw` and `TfrCore` hold it, and `SB3ControlsFilter`, the SB-3's own version of the game's `ControlsFilter`, applies it for an SB-3 flown by the AI. Nothing in the game is patched | [`src/SuperBuccaneerAiLow.cs`](src/SuperBuccaneerAiLow.cs), [`AiLowLaw`](src/SuperBuccaneerAiLowLaw.cs), [`TfrLaw`](src/SuperBuccaneerTfrLaw.cs), [`TfrCore`](src/SuperBuccaneerTfrCore.cs), [`ControlsFilter`](src/SuperBuccaneerControlsFilter.cs) |
 | `SharedSupply`: one pool of airframes for the SB-3 and the A-19 (host only, can be turned off in the config) | [`src/SuperBuccaneerSharedSupply.cs`](src/SuperBuccaneerSharedSupply.cs) |
 | `SpawnRealign`: puts the airframe back in place on a spawn's first physics steps | [`src/SuperBuccaneerSpawnRealign.cs`](src/SuperBuccaneerSpawnRealign.cs) |
 | `GameCompat`: game 0.35 compatibility | [`src/SuperBuccaneerCompat.cs`](src/SuperBuccaneerCompat.cs) |
@@ -24,7 +24,7 @@ The release is a single BepInEx plugin, `SuperBuccaneer.Runtime.dll`, published 
 | `SuperBuccaneerS1A_<version>.nobp`: the Blueprinter package | embedded resource, built in Unity |
 | `CREDITS.txt`: third-party credits (the takeoff music, the telemetry lettering) | embedded resource, [`CREDITS.txt`](CREDITS.txt) |
 
-Nothing is obfuscated. The code reaches the game's types by reflection, so it compiles against the Unity engine modules, BepInEx and its HarmonyX only.
+Nothing is obfuscated. The code reaches the game's types by reflection, apart from `ControlsFilter`, so it compiles against the Unity engine modules, BepInEx and the game's `Assembly-CSharp.dll`.
 
 ## Compiler and references
 
@@ -33,7 +33,8 @@ Nothing is obfuscated. The code reaches the game's types by reflection, so it co
 - References, all from the installed game's `NuclearOption_Data/Managed` folder unless stated:
   - `mscorlib`, `netstandard`, `System`, `System.Core`;
   - `UnityEngine` and its Core, Animation, ParticleSystem, Physics and Audio modules;
-  - `BepInEx.dll` 5.4.23.4 and `0Harmony.dll`, from `BepInEx/core`.
+  - `Assembly-CSharp.dll`, the game's own code, for the flight control class;
+  - `BepInEx.dll` 5.4.23.4, from `BepInEx/core`.
 - The package goes in with `-resource:<path>,SuperBuccaneerS1A_<version>.nobp`, the credits with `-resource:<path>,CREDITS.txt`.
 
 [`tools/build-runtime.ps1`](tools/build-runtime.ps1) runs the compiler. [`tools/build-release.ps1`](tools/build-release.ps1) is the release step used for this mod. It expects the author's project layout, a Unity project that builds the `.nobp`, so read it as a description of the steps rather than a script to run elsewhere.

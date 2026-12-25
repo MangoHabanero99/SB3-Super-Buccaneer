@@ -104,10 +104,7 @@ namespace SuperBuccaneerS1A
         // our tac screen is made by the game's Cockpit at the spawn; this page may come first
         void FindPanels()
         {
-            // this aircraft's own: after a respawn an older one can still be there
-            var type = aircraft.GetType().Assembly.GetType("TacScreen"); Component tac = null; if (type == null) return;
-            foreach (var each in FindObjectsOfType(type)) if (each is Component c && Get(c, "aircraft") is Component flown && flown == aircraft) { tac = c; break; }
-            if (!tac) return;
+            var tac = GameCompat.TacScreen(aircraft); if (!tac) return;
             found = true; if (firstFind < 0f) firstFind = Time.time;
             targetCam = Get(tac, "targetCamDisplay") as GameObject; landingCam = Get(tac, "landingCamDisplay") as GameObject; readClock = Reader(Get(tac, "timeDisplay"));
             foreach (var c in tac.GetComponentsInChildren<Component>(true))
