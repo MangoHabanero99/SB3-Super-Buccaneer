@@ -2,9 +2,9 @@
 // sharper and match the cockpit aesthetic better", "the left screen should only include metrics that aren't already redundant in
 // the plane"). Both were stock tac-screen panels drawn at about 195 x 155 pixels; they are now pages drawn over the glass in the
 // telemetry screen's green on black (SuperBuccaneerScreenPage.cs). The stock panels stay on the tac screen, invisible.
-//   Left:  AIRFRAME     surface deflections, nozzle opening, airbrake, each gear leg. Left out because another instrument already
+//   Left:  AIRFRAME     surface deflections, airbrake, the BLC with the HUD gauge's picture (pilot, 2026-12-25; it took the nozzles' rows), each gear leg. Left out because another instrument already
 //                       shows them: fuel, engines, thrust, fly-by-wire, masses and ranges (telemetry, engine panels), radar, stores,
-//                       flaps, BLC (lamps), G, bay, power (gauges). One line per bar in Bars.
+//                       flaps (lamp), G, bay, power (gauges). One line per bar in Bars.
 //   Right: navball      attitude ball with pitch ladder, bank scale and flight path marker; heading tape; airspeed, Mach, angle of
 //                       attack; radar altitude, vertical speed and bank. Speed, altitude and climb use the game's own unit readings.
 // Drawn only while the pilot looks from this cockpit (Systems.CockpitViewed). Serialized fields: Unity objects and Unity structs.
@@ -37,17 +37,17 @@ namespace SuperBuccaneerS1A
         {
             public string label; public float full; public string negative, positive;      // centre-zero when `negative` is set
             public Func<float> value;                                                     // degrees or percent; NaN when gone
-            public ScreenPage.Line text; public float y, shown = float.NaN;
+            public ScreenPage.Line text; public float y, shown = float.NaN, room;             // room: kept free over it (mm)
         }
         readonly List<Bar> bars = new List<Bar>();
         ScreenPage.Strokes barFill, barMark; ScreenPage.Line[] legText; ScreenPage.Paint[] legBox; readonly int[] legShown = { -1, -1, -1 };
         static readonly (string name, int index)[] Legs = { ("LEFT", 0), ("NOSE", 2), ("RIGHT", 1) };    // Systems.gears order: L, R, F
-        const float BarLeft = 62f, BarRight = 150f, BarTop = 30f, BarPitch = 14.6f, BarHeight = 5f;
+        const float BarLeft = 62f, BarRight = 150f, BarTop = 30f, BarPitch = 14.6f, BarHeight = 5f, BlcRoom = 29f, BlcWidth = 80f;
 
         static readonly string[] LeftScript =
         {
             "SBX-AFM 2.4  AIRFRAME MONITOR", "MEM 512K ........ OK", "BUS A .......... SYNC", "BUS B .......... SYNC", "LOAD SURF.CAL", "  ELEVATOR L/R  ZEROED", "  AILERON L/R   ZEROED",
-            "  RUDDER        ZEROED", "LOAD NOZL.CAL", "  PORT  16 FLAPS  16 SEALS", "  STBD  16 FLAPS  16 SEALS", "  SCHEDULE DRY/REHEAT  OK", "LOAD GEAR.SEQ", "  UPLOCKS  3/3", "  DNLOCKS  3/3",
+            "  RUDDER        ZEROED", "LOAD BLC.CAL", "  WING SLOTS    SHUT", "  FLAP SLOTS    SHUT", "  DUCT PRESS    OK", "LOAD GEAR.SEQ", "  UPLOCKS  3/3", "  DNLOCKS  3/3",
             "AIRBRAKE LVDT ... OK", "HYD PRESS A ..... OK", "HYD PRESS B ..... OK", "SELF TEST 0 FAULTS", "WAITING FOR MASTER",
         };
         static readonly string[] RightScript =
@@ -124,24 +124,24 @@ namespace SuperBuccaneerS1A
             Surface("AILERON L", a => a.roll != 0f && a.pitch == 0f && Side(a) < 0f, "DN", "UP");
             Surface("AILERON R", a => a.roll != 0f && a.pitch == 0f && Side(a) > 0f, "DN", "UP");
             Surface("RUDDER", a => a.yaw != 0f && a.pitch == 0f && a.roll == 0f, "L", "R", true);
-            for (int e = 0; e < 2; e++)
-            {
-                int n = e; bars.Add(new Bar { label = e == 0 ? "NOZZLE L" : "NOZZLE R", full = 100f, value = () => systems.nozzleFlaps ? systems.nozzleFlaps.OpenShare(n) * 100f : float.NaN });
-            }
             bars.Add(new Bar { label = "AIRBRAKE", full = 100f, value = () => systems.AirbrakeOpen * 100f });
+            bars.Add(new Bar { label = "BLC", full = 100f, value = () => systems.blcSet * 100f, room = BlcRoom });
 
             var p = left; var c = p.content;
             p.Text(c, "title", 8f, 5f, 120f, 10f, 0, ScreenPage.Bright, "AIRFRAME", 9.6f);
-            var rules = new List<Vector4> { new Vector4(8f, 19.5f, p.W - 8f, 20f) }; var ends = new List<Vector4>();
+            var rules = new List<Vector4> { new Vector4(8f, 19.5f, p.W - 8f, 20f) }; var ends = new List<Vector4>(); float next = BarTop;
             for (int i = 0; i < bars.Count; i++)
             {
-                var b = bars[i]; b.y = BarTop + i * BarPitch; float y0 = b.y - BarHeight / 2f, y1 = b.y + BarHeight / 2f;
+                var b = bars[i]; b.y = next + b.room; next = b.y + BarPitch; float y0 = b.y - BarHeight / 2f, y1 = b.y + BarHeight / 2f;
                 p.Text(c, b.label, 8f, b.y - 4f, BarLeft - 12f, 8f, 0, ScreenPage.Label, b.label, 8.4f);
                 b.text = p.Text(c, b.label + " value", BarRight + 4f, b.y - 4f, p.W - 8f - BarRight - 4f, 8f, 2, ScreenPage.Bright, "--", 8.6f);
                 ScreenPage.Frame(ends, BarLeft, y0, BarRight, y1, .4f);
                 if (b.negative != null) { float m = (BarLeft + BarRight) / 2f; ends.Add(new Vector4(m - .25f, y0 - 1.2f, m + .25f, y1 + 1.2f)); }
             }
-            float gy = BarTop + bars.Count * BarPitch - 1f, gh = 20f, x = BarLeft, gw = (p.W - 8f - x - 8f) / 3f;
+            var wing = BlcGauge.Wing(0f); var blc = bars[bars.Count - 1]; float bx = (BarLeft + BarRight) / 2f, foot = blc.y - BarHeight / 2f - 1f;
+            var blcPicture = p.Picture(c, "BLC picture", new Vector4(bx - BlcWidth / 2f, foot - BlcWidth * wing.height / wing.width, bx + BlcWidth / 2f, foot), -.2f, ScreenPage.Bright);
+            p.Show(blcPicture, Sprite.Create(wing, new Rect(0, 0, wing.width, wing.height), new Vector2(.5f, .5f)));
+            float gy = next - 1f, gh = 20f, x = BarLeft, gw = (p.W - 8f - x - 8f) / 3f;
             p.Text(c, "gear", 8f, gy + gh / 2f - 4f, 40f, 8f, 0, ScreenPage.Label, "GEAR", 8.4f);
             legText = new ScreenPage.Line[3]; legBox = new ScreenPage.Paint[3];
             for (int i = 0; i < 3; i++)
@@ -156,6 +156,7 @@ namespace SuperBuccaneerS1A
         }
         void DrawAirframe(bool words)
         {
+            BlcGauge.Wing(systems.blcSet);     // the one picture both show, redrawn only when the percentage changes
             bool moved = false;
             foreach (var b in bars) { float v = b.value(); if (float.IsNaN(v) != float.IsNaN(b.shown) || Mathf.Abs(v - b.shown) > b.full * .002f) { b.shown = v; moved = true; } }
             if (moved)

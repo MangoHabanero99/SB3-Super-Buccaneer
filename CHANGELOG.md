@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.4.0
+
+Requires Nuclear Option 0.35 and Blueprinter 2.2.0 or newer.
+
+Blown flaps (BLC)
+- The BLC now runs on a scale from 0 to 100 %. By itself it stays at 100 % up to 350 km/h and fades to 0 % by 400
+- Set it by hand with the game's Custom Axis 1 (up and down arrow keys by default). The automatic takes over again when you pass 400 km/h, or slow down through 350
+- New gauge on the HUD, flat and 3D, and the same diagram on the airframe screen
+- It now works at any engine power, idle too. Before, it needed over 60 % RPM, and the flaps lost their share once they stopped moving
+- It shuts within 0.25 seconds on touchdown with the throttle at 0 %, so the wheels carry the weight for braking, and opens again when you add throttle
+- Full BLC costs 10 % of dry thrust
+
+Cockpit
+- Fixed: the ENGINE L / R display was stuck at 46.0 kN and 46 % since 1.3.9
+- Fixed: the lights on the dash flickered when lit
+- The angle of attack indicator that came up on the HUD for landing is gone. The lights on the windscreen frame show the same
+- New settings for the RWR: turn its dash light off, and set the lock tone's volume from 0 to 200 %
+
+Sound
+- Fixed: the bomb bay made no sound above 60 frames per second
+- Louder wind noise from the airbrake
+
+Looks
+- All twelve skins have a finish closer to the stock jets', with airflow streaks and light weathering
+- The download is about 43 MB smaller
+
 ## 1.3.9
 
 Requires Nuclear Option 0.35 and Blueprinter 2.2.0 or newer.

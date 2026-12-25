@@ -9,7 +9,8 @@
 //            side by side in one row
 //   right, at the top    ENGINE L | ENGINE R side by side: thrust, RPM, state (pilot, 2026-12-21: "move engine info to the top actually and the stores below it")
 // While a camera picture is on (the game draws it over the left and middle) those two parts hide; under the game's blue screen the
-// whole page hides. Values come from the game's own panels, which stay on the tac screen, invisible: StatusGauges, EngineTelemetry.
+// whole page hides. Values come from the game's own panels, which stay on the tac screen, invisible: StatusGauges. The engines are read
+// themselves: the game's EngineTelemetry finds them by a damageable part of the name engine_L / engine_R, which the SB-3 has not had since 1.3.9.
 // Drawn only while the pilot looks from this cockpit. Serialized fields: Unity objects and Unity structs.
 using System;
 using System.Collections;
@@ -33,7 +34,7 @@ namespace SuperBuccaneerS1A
         public Component[] engines = new Component[0];  // Turbojet, left then right
 
         const BindingFlags Any = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
-        const float TextEvery = .05f, StoresEvery = .05f;      // pilot, 2026-12-21: "increase the refresh rate of the stores and thrust / RPM indicator"; the game writes its engine numbers every 0.05 s
+        const float TextEvery = .05f, StoresEvery = .05f;      // pilot, 2026-12-21: "increase the refresh rate of the stores and thrust / RPM indicator"
         const float MidLeft = 266f, MidRight = 374f, RightLeft = 381f;      // the middle and right parts (mm)
 
         // a square a station: hardpoint set (0 bay, 1 inner, 2 middle, 3 outer left, 4 outer right), x and y on the plan (m; x + = port)
@@ -80,8 +81,8 @@ namespace SuperBuccaneerS1A
         }
 
         // ================================================================ the game's values
-        GameObject targetCam, landingCam; object throttleInputs, irSource; FieldInfo fThrottle, fHeat; Func<float> fuelLevel; readonly Func<float>[] fullThrust = new Func<float>[2];
-        Func<string> readClock, readMass, readTwr; readonly Func<string>[] readThrust = new Func<string>[2], readRpm = new Func<string>[2], readState = new Func<string>[2];
+        GameObject targetCam, landingCam; object throttleInputs, irSource; FieldInfo fThrottle, fHeat; Func<float> fuelLevel; readonly Func<float>[] fullThrust = new Func<float>[2], nowThrust = new Func<float>[2], nowRpm = new Func<float>[2]; FieldInfo fOperable, fCondition;
+        Func<string> readClock, readMass, readTwr;
         Material blueScreen; Component manager; IList sets; FieldInfo fMount, fMountWeapon, fHardpoints, fIndex, fInfo, fShort, fMountName, fAmmo; IDictionary weaponsAt;
 
         static FieldInfo Up(Type t, string name)
@@ -116,11 +117,6 @@ namespace SuperBuccaneerS1A
                     irSource = Get(c, "irSource"); if (irSource != null) fHeat = Up(irSource.GetType(), "intensity");
                     readMass = Reader(Get(c, "massValue")); readTwr = Reader(Get(c, "twrValue"));
                 }
-                else if (kind == "EngineTelemetry")
-                {
-                    int e = Get(c, "engineName") as string == "engine_L" ? 0 : 1;
-                    readThrust[e] = Reader(Get(Get(c, "thrustGauge"), "reading")); readRpm[e] = Reader(Get(Get(c, "rpmGauge"), "reading")); readState[e] = Reader(Get(c, "statusDisplay"));
-                }
                 // the radar's own frame, rings and numbers: drawn sharp here instead
                 else if (kind == "Image" && (c.name == "Border" || c.name == "center") && c is Behaviour image) image.enabled = false;
                 else if (c.name.StartsWith("range", StringComparison.Ordinal) && kind == "TextMeshProUGUI" && c is Behaviour label) label.enabled = false;
@@ -135,7 +131,6 @@ namespace SuperBuccaneerS1A
         }
         Texture bluePicture;
 
-        static float Number(string s) => float.TryParse((s ?? "").Replace("%", ""), NumberStyles.Float, CultureInfo.CurrentCulture, out float v) ? v : 0f;
         void ReadLevels(bool words)
         {
             if (fuelLevel != null) fuel = fuelLevel();
@@ -144,8 +139,10 @@ namespace SuperBuccaneerS1A
             if (readClock != null) clock = readClock(); if (readMass != null) mass = readMass(); if (readTwr != null) twr = readTwr();
             for (int e = 0; e < 2; e++)
             {
-                if (readThrust[e] != null) thrust[e] = Number(readThrust[e]()); if (readRpm[e] != null) rpm[e] = Number(readRpm[e]()) / 100f; if (readState[e] != null) state[e] = readState[e]();
-                float full = fullThrust[e] != null && engines[e] ? fullThrust[e]() / 1000f : 0f; if (full > 1f) fullKn[e] = Mathf.Max(fullKn[e], full);
+                var jet = e < engines.Length ? engines[e] : null; bool there = jet && nowThrust[e] != null && nowRpm[e] != null;
+                thrust[e] = there ? nowThrust[e]() / 1000f : 0f; rpm[e] = there ? nowRpm[e]() : 0f;
+                state[e] = !there || !FastRead.Bool(fOperable, jet) ? "INOPERABLE" : FastRead.Float(fCondition, jet, 1f) < 1f ? "FAULT" : "NOMINAL";      // the game's words
+                float full = fullThrust[e] != null && jet ? fullThrust[e]() / 1000f : 0f; if (full > 1f) fullKn[e] = Mathf.Max(fullKn[e], full);
                 thrustShare[e] = Mathf.Clamp01(thrust[e] / fullKn[e]);
             }
         }
@@ -199,7 +196,11 @@ namespace SuperBuccaneerS1A
             BuildRadar(); BuildLevels(); BindStores(); BuildStores(); BuildEngines();
             fuelLevel = Call<Func<float>>(aircraft, "GetFuelLevel");
             throttleInputs = aircraft.GetType().GetMethod("GetInputs", Any, null, Type.EmptyTypes, null)?.Invoke(aircraft, null); if (throttleInputs != null) fThrottle = Up(throttleInputs.GetType(), "throttle");
-            for (int e = 0; e < 2 && e < engines.Length; e++) if (engines[e]) fullThrust[e] = Call<Func<float>>(engines[e], "GetMaxThrust");
+            for (int e = 0; e < 2 && e < engines.Length; e++) if (engines[e])
+            {
+                fullThrust[e] = Call<Func<float>>(engines[e], "GetMaxThrust"); nowThrust[e] = Call<Func<float>>(engines[e], "GetThrust"); nowRpm[e] = Call<Func<float>>(engines[e], "GetRPMRatio");
+                fOperable = Up(engines[e].GetType(), "operable"); fCondition = Up(engines[e].GetType(), "condition");
+            }
             boot = new BootTerminal(page, Array.Empty<string>(), 0f, 5); built = true;
         }
 

@@ -1521,7 +1521,7 @@ namespace SuperBuccaneerS1A
         [SerializeField] AudioSource bayWinchOutside, bayWinchInside;
         [SerializeField] AudioClip bayWinchStart, bayWinchLoop, bayWinchStop;
         public float bayWinchVolume = .9f, bayWinchCockpitVolume = .55f;
-        float bayLastAmount = -1f;
+        float bayLastAmount = -1f, bayMovedAt = float.NegativeInfinity;
         bool bayWinchRunning;
         public void ConfigureBayWinch(AudioSource outside, AudioSource inside, AudioClip start, AudioClip loop, AudioClip stop)
         {
@@ -1529,6 +1529,7 @@ namespace SuperBuccaneerS1A
         }
         public AudioSource BayWinchOutside => bayWinchOutside;
         public AudioSource BayWinchInside => bayWinchInside;
+        public static bool WinchTurning(float now, float movedAt) => now - movedAt < .1f;
         public static Vector2 WinchVolumes(bool cockpit, float outside, float inside) => cockpit ? new Vector2(0f, inside) : new Vector2(outside, 0f);
         public bool IsCockpitView()
         {
@@ -1540,7 +1541,10 @@ namespace SuperBuccaneerS1A
         void UpdateBayWinch(float amount)
         {
             if (!bayWinchOutside || !bayWinchInside) return;
-            bool moving = bayLastAmount >= 0f && Mathf.Abs(amount - bayLastAmount) > 1e-4f;
+            // The game turns the door on physics steps (60 a second): above 60 fps most drawn frames see no movement, so the
+            // winch was stopped and restarted faster than one audio buffer and was never heard.
+            if (bayLastAmount >= 0f && Mathf.Abs(amount - bayLastAmount) > 1e-4f) bayMovedAt = Time.time;
+            bool moving = WinchTurning(Time.time, bayMovedAt);
             bayLastAmount = amount;
             var v = WinchVolumes(IsCockpitView(), bayWinchVolume, bayWinchCockpitVolume);
             bayWinchOutside.volume = v.x; bayWinchInside.volume = v.y;
@@ -3474,9 +3478,9 @@ namespace SuperBuccaneerS1A
 
         // ---------------------------------------------------------------- 0.9.0 boundary layer control (BLC)
         // Buccaneer-style blowing. HP-compressor bleed from both Speys feeds one cross-connected manifold (an engine failure
-        // halves the pressure on both sides, no asymmetry). The valves open with the flap/droop schedule, which the native
-        // HighLiftDevice runs from airspeed (fully out below 73 m/s, in above 106 m/s); duct pressure follows engine RPM, so
-        // full blowing needs high RPM on the approach (the airbrake balances the drag). blowing = flap x pressure drives:
+        // halves the pressure on both sides, no asymmetry). The valves are on a scale of their own (SetBlc); the native
+        // HighLiftDevice runs the flaps from airspeed (fully out below 73 m/s, in above 106 m/s); duct pressure follows engine RPM,
+        // so the blowing dies with the engines. blowing = pressure x (half to full with the flaps) drives:
         //   wing leading-edge blowing : fixed-wing lift/airfoil-drag area x (1 + blcWingGain x blowing)
         //   blown flaps               : native deployed-area factor (deployedArea, 1.35) + blcFlapGain x blowing
         //   blown drooped ailerons    : area x (1 + aileronDroopAreaGain x flap + blcAileronGain x blowing)
@@ -3485,7 +3489,7 @@ namespace SuperBuccaneerS1A
         // The game's lift is CL x q x wingArea x wingEffectiveness and its airfoil drag CD x q x wingArea x wingEffectiveness,
         // so area is the lever (effectiveness above 1 would turn the parasite term into thrust). Estimates until flown.
         public bool blcEnabled = true;
-        public float blcRpmOnset = .60f, blcRpmFull = .88f;      // engine RPM / max RPM (idle is 1000/3000 = .33)
+        public float blcRpmOnset = .10f, blcRpmFull = .30f;      // engine RPM / max RPM: a running engine gives full air (idle is 1000/3000 = .33; the pilot lands at .33 to .38, measured 2026-12-25)
         public float blcValveOnset = .05f, blcValveFull = .25f;  // flap position at which the valves start / are fully open
         public float blcResponse = 3f;                           // 1/s, duct pressure response to RPM
         public float blcWingGain = .30f, blcFlapGain = .45f, blcAileronGain = .25f, blcTailIncidence = 2f, blcBleedThrustLoss = .10f;
@@ -3496,7 +3500,7 @@ namespace SuperBuccaneerS1A
         [SerializeField] Component[] blownElevators;
         [SerializeField] float elevatorBaseArea;
         Component[] highLiftDevices;
-        FieldInfo hlDeployed, hlRetracted, hlFactor;
+        FieldInfo hlDeployed, hlRetracted, hlFactor, hlPart;
         // 2026-12-18 stock-style lift (SuperBuccaneerStockAero): the fixed wing's lift sits on the wing sections, one base area
         // each (share x wingAreaPerSide); empty means every blown wing part takes wingAreaPerSide (the old one-part wing).
         [SerializeField] float[] blownWingBaseAreas;
@@ -3545,13 +3549,55 @@ namespace SuperBuccaneerS1A
             WriteFloat(jetThrust, jets[index], dryThrust * damage * bleed);
         }
 
+        // 1.3.10 (pilot, 2026-12-25): a scale of its own, 0 to 100 %, no longer the flaps'. By itself it goes with the speed, from 0 at 400 km/h to 100 % at 350
+        // km/h (pilot: "stays at 100% until 350kph, then goes from 100-0% from 350kph to 400"), so it is full at liftoff (76-94 m/s). By hand it is the game's own Custom Axis 1 (up and down arrows as the game ships, or
+        // whatever the player bound), as the C-75's reverser is; a hand on it stops the automatic until the speed next crosses 400, or comes down through 350.
+        public const float BlcOnSpeed = 350f / 3.6f, BlcOffSpeed = 400f / 3.6f;   // m/s: all open, all shut
+        public const float BlcMoveRate = 1f, BlcGroundRate = 4f, BlcGroundThrottle = .02f;   // of the scale a second, when it moves by itself: in the air, on the wheels
+        // On the wheels with the throttle at nothing it shuts, and opens again with the throttle (pilot: "turn BLC down to 0% automatically over 0.25 seconds when we touch
+        // down and thrust is at 0%, or else we keep generating unneeded lift. make sure it goes right back up if we increase throttle").
+        public static float BlcGoal(float speed, bool onWheels, float throttle) => onWheels && throttle <= BlcGroundThrottle ? 0f : BlcAuto(speed);
+        public const float BlcCleanShare = .5f;          // blowing with the flaps in (leading edge only), of the full
+        public static float HudBlc { get; private set; } // the local pilot's scale, for the HUD gauge
+        public static bool Hud3D { get; private set; }   // which HUD is up: the game keeps both, and hides only its own pieces of the other
+        public static float BlcAuto(float speed) => Mathf.InverseLerp(BlcOffSpeed, BlcOnSpeed, speed);
+        public static bool BlcResumes(float was, float speed) => was < BlcOffSpeed != speed < BlcOffSpeed || was >= BlcOnSpeed && speed < BlcOnSpeed;
+        [NonSerialized] public float blcSet;
+        bool blcDriving = true, blcLocal, onWheels, blcLanded; float blcLocalNext, blcSpeed;
+        static FieldInfo blcAxis; static MethodInfo isLocalAircraft; static bool blcLooked;
+
+        // One step of the scale. axis: where the player's control stands (NaN on aircraft flown by others). Returns the new setting.
+        public static float BlcStep(float set, float axis, float auto, ref bool driving, float deltaTime, float rate = BlcMoveRate)
+        {
+            if (!float.IsNaN(axis) && Mathf.Abs(axis - set) > 1e-4f) { driving = false; set = Mathf.Clamp01(axis); }
+            return driving ? Mathf.MoveTowards(set, auto, rate * deltaTime) : set;
+        }
+
+        void SetBlc(float deltaTime)
+        {
+            if (unitSpeed == null && aircraft) unitSpeed = FieldOf(aircraft.GetType(), "speed");
+            float speed = Read(unitSpeed, aircraft); if (BlcResumes(blcSpeed, speed)) blcDriving = true; blcSpeed = speed;
+            if (!blcLooked)
+            {
+                blcLooked = true; blcAxis = controlInputs?.FieldType.GetField("customAxis1", Fields);
+                isLocalAircraft = Type.GetType("GameManager, Assembly-CSharp")?.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic).FirstOrDefault(m => m.Name == "IsLocalAircraft" && m.GetParameters().Length == 1);
+            }
+            if (Time.time >= blcLocalNext) { blcLocalNext = Time.time + .25f; blcLocal = aircraft && isLocalAircraft != null && isLocalAircraft.Invoke(null, new object[] { aircraft }) is bool mine && mine; }
+            var all = ReadRef(controlInputs, aircraft); float lever = all != null ? Read(throttle, all) : 0f; bool landed = onWheels && lever <= BlcGroundThrottle;
+            if (landed != blcLanded) { blcLanded = landed; blcDriving = true; }
+            var inputs = blcLocal && blcAxis != null ? all : null;   // an AI uses the axis for landing: left alone
+            blcSet = BlcStep(blcSet, inputs != null ? Read(blcAxis, inputs) : float.NaN, BlcGoal(speed, onWheels, lever), ref blcDriving, deltaTime, onWheels ? BlcGroundRate : BlcMoveRate);
+            if (inputs != null) WriteFloat(blcAxis, inputs, blcSet);
+            if (blcLocal) { HudBlc = blcEnabled ? blcSet : 0f; if (!aoaBound) BindAoaIndexer(); Hud3D = PhysicalHudUp(); }
+        }
         void UpdateBlc(float flapAmount, float deltaTime)
         {
-            blcValve = blcEnabled ? BlcValve(flapAmount, blcValveOnset, blcValveFull) : 0f;
+            bool live = Application.isPlaying && !previewHeld;
+            if (live) SetBlc(deltaTime);
+            blcValve = !blcEnabled ? 0f : live ? blcSet : BlcValve(flapAmount, blcValveOnset, blcValveFull);   // the editor's checks pose it by the flaps
             float target = blcValve > 0f ? BlcTargetPressure() : 0f;
             blcPressure = deltaTime > 0f ? Mathf.MoveTowards(blcPressure, target, blcResponse * deltaTime) : target;
-            blcBlowing = Mathf.Clamp01(flapAmount) * blcPressure * (blcValve > 0f ? 1f : 0f);
-            for (int w = 0; w < (blownWings?.Length ?? 0); w++)
+            blcBlowing = Mathf.Lerp(live ? BlcCleanShare : 0f, 1f, flapAmount) * blcPressure * (live ? blcValve : blcValve > 0f ? 1f : 0f);            for (int w = 0; w < (blownWings?.Length ?? 0); w++)
             {
                 var wing = blownWings[w];
                 // 2026-12-18 stock-style lift: each wing's area is spread over its three sections, so each carries its own base.
@@ -3567,7 +3613,7 @@ namespace SuperBuccaneerS1A
                 {
                     hlDeployed = Field(highLiftDevices[0], "partAreaDeployed");
                     hlRetracted = Field(highLiftDevices[0], "partAreaRetracted");
-                    hlFactor = Field(highLiftDevices[0], "deployedArea");
+                    hlFactor = Field(highLiftDevices[0], "deployedArea"); hlPart = Field(highLiftDevices[0], "aeroPart");
                 }
             }
             foreach (var device in highLiftDevices)
@@ -3575,7 +3621,9 @@ namespace SuperBuccaneerS1A
                 if (!device || hlDeployed == null || hlRetracted == null) continue;
                 float clean = Read(hlRetracted, device);
                 if (clean <= 0f) continue;   // the device's Start has not run yet
-                WriteFloat(hlDeployed, device, clean * (Read(hlFactor, device, 1.35f) + blcFlapGain * blcBlowing));
+                float full = clean * (Read(hlFactor, device, 1.35f) + blcFlapGain * blcBlowing); WriteFloat(hlDeployed, device, full);
+                // the game hands the area on only while the flap moves, so a flap standing still would never feel the blowing
+                if (ReadRef(hlPart, device) is Component part && part) WriteFloat(aeroArea, part, Mathf.Lerp(clean, full, Read(flap, device)));
             }
             if (blcTailNormal) blcTailNormal.localRotation = blcTailNormalRest * Quaternion.AngleAxis(-blcTailIncidence * blcBlowing, Vector3.right);
         }
@@ -3607,6 +3655,7 @@ namespace SuperBuccaneerS1A
             bool weightOnWheels = false;
             foreach (var gear in gears ?? Array.Empty<Gear>())
                 weightOnWheels |= gear != null && !gear.lost && gear.station && Read(compression, gear.station) > .015f;
+            onWheels = weightOnWheels;
             float speed = Read(unitSpeed, aircraft);
             bool hold = weightOnWheels && speed < hlNativeRetracted[0];
             runwayFlapHold = hold ? 1f : Mathf.MoveTowards(runwayFlapHold, 0f, deltaTime / RunwayFlapRelease);
@@ -3617,7 +3666,7 @@ namespace SuperBuccaneerS1A
         // ---------------------------------------------------------------- 0.9.0 (Blender v.22) cockpit lamps
         // Each lamp is a thin emissive quad over its unlit lens; lit = renderer enabled (as the stock CockpitWarningLights does).
         //   FLAPS : flap position above lampFlapsOn
-        //   BLC   : blowing above lampBlcOn
+        //   BLC   : opened and duct pressure above lampBlcOn
         //   HOOK  : the stock tail hook is down (TailHook.deployed or deployedAmount; the game lowers it itself 30-120 m above
         //           the ground, below 100 m/s and descending). The hook store is spawned after Awake, so it is looked up once a second.
         //   BRAKE : tail airbrake open above lampBrakeOn
@@ -3907,6 +3956,7 @@ namespace SuperBuccaneerS1A
         // for the local pilot only, dropping as soon as Unit.CheckIsTarget(aircraft) reports false.
         public float rwrBlink = .2f, rwrDetected = 1f, rwrFlashHz = 4f, rwrTargetHold = 2.5f, rwrLockCheck = .25f;
         public float rwrToneHz = 1200f, rwrTonePulses = 8f, rwrToneDuty = .55f, rwrToneVolume = .35f;
+        public static bool RwrLight = true; public static float RwrVolume = 1f;   // the plugin's settings; volume on top of rwrToneVolume, 0 = silent
         Delegate rwrHandler;
         FieldInfo rwrField, rwrIsTarget, rwrDetectedField, rwrEmitter;
         float rwrBlinkUntil = -1f, rwrDetectedUntil = -1f, rwrTargetUntil = -1f, rwrNextCheck;
@@ -4020,7 +4070,7 @@ namespace SuperBuccaneerS1A
         void UpdateRwrTone()
         {
             bool locked = Application.isPlaying && aircraft && Time.time < rwrTargetUntil;
-            if (!locked) { if (rwrSource && rwrSource.isPlaying) rwrSource.Stop(); return; }
+            if (!locked || RwrVolume <= 0f) { if (rwrSource && rwrSource.isPlaying) rwrSource.Stop(); return; }
             var asm = aircraft.GetType().Assembly;
             const BindingFlags StaticAny = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
             if (!rwrLooked)
@@ -4044,7 +4094,6 @@ namespace SuperBuccaneerS1A
                 rwrSource.loop = true;
                 rwrSource.playOnAwake = false;
                 rwrSource.spatialBlend = 0f;
-                rwrSource.volume = rwrToneVolume;
                 var sm = asm.GetType("SoundManager");
                 if (sm != null)
                     foreach (var f in sm.GetFields(StaticAny))
@@ -4055,6 +4104,7 @@ namespace SuperBuccaneerS1A
                             break;
                         }
             }
+            rwrSource.volume = rwrToneVolume * RwrVolume;
             if (!rwrSource.isPlaying) rwrSource.Play();
         }
 
@@ -4084,7 +4134,7 @@ namespace SuperBuccaneerS1A
                 UpdateRwrTone();
             }
             if (!lampHook) return;
-            if (!live) { Show(lampHook, false); return; }
+            if (!live || !RwrLight) { Show(lampHook, false); return; }
             float now = Time.time;
             bool locked = now < rwrTargetUntil;
             bool detected = now < rwrDetectedUntil;
@@ -4210,7 +4260,7 @@ namespace SuperBuccaneerS1A
                 return;
             }
             Show(lampFlaps, live && flapAmount > lampFlapsOn);
-            Show(lampBlc, live && blcBlowing > lampBlcOn);
+            Show(lampBlc, live && blcSet > .05f && blcPressure > lampBlcOn);
             Show(lampBrake, live && airbrake > lampBrakeOn);
             Show(lampTailHook, live && hookAssist && hookAssist.Down);
             UpdateRwr(live);

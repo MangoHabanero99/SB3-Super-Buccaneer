@@ -46,7 +46,6 @@ namespace SuperBuccaneerS1A
         }
 
         // how far engine e's exit is open, 0 (dry / MIL) to 1 (full reheat)
-        public float OpenShare(int e) => shown == null || e < 0 || e >= shown.Length || float.IsNaN(shown[e]) || reheatOpen <= 0f ? 0f : Mathf.Clamp01(shown[e] / reheatOpen);
 
         void Update()
         {

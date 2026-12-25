@@ -19,12 +19,18 @@ namespace SuperBuccaneerS1A
 
         // pilot, 2026-12-21: "Allow config toggle on/off on sharing pool with A-19 factory planes"
         BepInEx.Configuration.ConfigEntry<bool> shareStock;
+        // pilot, 2026-12-25: "config option to turn off RWR indicator and/or noise or change noise level"
+        BepInEx.Configuration.ConfigEntry<bool> rwrLight; BepInEx.Configuration.ConfigEntry<int> rwrVolume;
 
         void Awake()
         {
             shareStock = Config.Bind("Aircraft stock", "Share stock with the A-19", true,
                 "On: the SB-3 and the A-19 Brawler draw on one pool of airframes, so missions and factories that supply A-19s supply SB-3s too. " +
                 "Off: the SB-3 has only the stock a mission gives it, often none. The host's setting counts; a change takes effect with the next mission.");
+            rwrLight = Config.Bind("Radar warning (RWR)", "Dash light", true, "Off: the RWR light on the SB-3's dash stays dark when a radar finds or locks you.");
+            rwrVolume = Config.Bind("Radar warning (RWR)", "Lock tone volume", 100, new BepInEx.Configuration.ConfigDescription(
+                "Loudness in percent of the SB-3's own pulsing tone while a radar has you locked. 0 is silent, 100 is normal, 200 is twice as loud. The game's own warnings are not changed.",
+                new BepInEx.Configuration.AcceptableValueRange<int>(0, 200)));
             bool found = typeof(Plugin).Assembly.GetManifestResourceInfo(ReleaseInfo.Package) != null;
             if (found) Logger.LogInfo($"Super Buccaneer S.1A {ReleaseInfo.Version}: runtime loaded, package {ReleaseInfo.Package} embedded.");
             else Logger.LogError($"Super Buccaneer S.1A {ReleaseInfo.Version}: embedded package {ReleaseInfo.Package} is missing.");
@@ -51,6 +57,7 @@ namespace SuperBuccaneerS1A
             }
             if (UnityEngine.Time.unscaledTime < nextCheck) return;
             nextCheck = UnityEngine.Time.unscaledTime + 2f;
+            Systems.RwrLight = rwrLight.Value; Systems.RwrVolume = rwrVolume.Value / 100f;
             if (!renamedFailed)
             {
                 try { GameCompat.FillRenamedAssets(); }

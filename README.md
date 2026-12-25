@@ -36,7 +36,7 @@ To update, replace the old `SB-3_Super_Buccaneer_<version>.dll` with the new one
 The single DLL holds the aircraft's code and its Blueprinter package. Blueprinter finds the package inside the DLL when the game loads. Check `BepInEx\LogOutput.log` or `Player.log` for:
 
 ```
-Super Buccaneer S.1A 1.3.9: runtime loaded, package SuperBuccaneerS1A_1.3.9.nobp embedded.
+Super Buccaneer S.1A 1.4.0: runtime loaded, package SuperBuccaneerS1A_1.4.0.nobp embedded.
 ```
 
 ## What's in it
@@ -44,14 +44,14 @@ Super Buccaneer S.1A 1.3.9: runtime loaded, package SuperBuccaneerS1A_1.3.9.nobp
 - **Weapons:** a rotating internal bomb bay and six wing pylons with standardised racks. The bay can also carry a 57mm cannon (150 rounds). The *AGR-50 Heart Piercer*, a six-round silo of fast laser-guided rockets, goes on the inner and middle pylons. The *SB-3 Pave Spike* laser designator pod can go on either outer pylon; each pod adds one laser target (2 without pods, up to 4 with two) and raises laser designation and ground spotting range to 20 km, the full range of the AGR-50.
 - **Aryx's weapon pack (optional):** with that mod installed as well, the pylons and the bomb bay also offer a selection of its weapons, a 450 kg drop tank and flare dispensers. The SB-3 only names them; none of the pack's content is in this mod, and without the pack they do not appear.
 - **Damage:** the airframe breaks up into 29 sections. Each section's skin shows stock-style damage (holes, tears and soot) that grows with its damage stage, the refuel probe can snap off, and wing roots and outer wings can fail from overstress.
-- **Engines:** twin Spey turbofans with variable nozzles that open for afterburner, reheat plumes that shift from blue to amber, and blown flaps (BLC) for short takeoffs.
+- **Engines:** twin Spey turbofans with variable nozzles that open for afterburner, reheat plumes that shift from blue to amber, and blown wings and flaps (BLC) for short takeoffs and slower landings. The BLC opens by itself at low speed (100 % up to 350 km/h, 0 % from 400), or set it by hand with the game's Custom Axis 1 (up and down arrow keys by default). On touchdown with the throttle at 0 % it shuts, and opens again when you add throttle. Its gauge is on the HUD, and it costs up to 10 % of dry thrust.
 - **Cockpit:** sharp digital screens whose green follows your HUD colour, with a start-up sequence.
   - Main screen: radar, fuel, throttle (0-100%, MIL, AB), heat, a damage picture of all 29 sections, the stores on every station, and thrust and RPM for each engine.
-  - Lower screens: an airframe page (control surfaces, nozzles, airbrake, landing gear), a navball, and a flight telemetry page.
+  - Lower screens: an airframe page (control surfaces, airbrake, BLC, landing gear), a navball, and a flight telemetry page.
   - Canopy frame: weapon and ammo, flares or jammer power, and laser readouts.
   - Bay screen: a bomb-bay camera that comes on when the bay is used.
   - Angle of attack lights on the windscreen: slow, on speed and fast, in the HUD's own symbol, and a HOOK light when the tail hook is down.
-  - Warnings: MSL missile-warning panels, an RWR lamp with a lock tone, and engine fire lamps. The screens turn blue when the nose breaks off.
+  - Warnings: MSL missile-warning panels, an RWR lamp with a lock tone, and engine fire lamps. The RWR lamp can be turned off and the tone's volume set (0 to 200 %) under `Radar warning (RWR)` in `BepInEx\config\superbuccaneer.sb3.cfg`. The screens turn blue when the nose breaks off.
 - **Fuel:** 6,000 kg internal.
 - **Lights and markings:** green formation light strips like the stock jets' (lit with the gear down or by the nav-light key), static dischargers, and service stencils on every livery.
 - **Liveries:** twelve, picked at random like the stock aircraft's.
