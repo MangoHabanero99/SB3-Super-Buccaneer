@@ -55,7 +55,8 @@ namespace SuperBuccaneerS1A
         // stock jet's, once per aircraft. Remove it when the prefab is rebuilt against the 0.35 assemblies.
         static readonly string[] AircraftSources =
         {
-            "distantAudio", "turbineAirAudio", "intakeAirAudio", "intakeAirDistantAudio",
+            // not distantAudio: the game uses it only with useDirectionalAudio off, and the Compass's is on (it has no such source)
+            "turbineAirAudio", "intakeAirAudio", "intakeAirDistantAudio",
             "exhaustAirMinAudio", "exhaustAirMaxAudio", "exhaustAirDistantAudio",
         };
 
@@ -126,8 +127,9 @@ namespace SuperBuccaneerS1A
             return copy;
         }
 
-        // Stock aircraft to copy from, by key. Each source is taken from the first that has it: the trainer (the SB-3's 0.34.6 engine
-        // donor) has no afterburner and no distant engine source, and one source only the UFO has (2026-12-18 log).
+        const string SoundDonor = "trainer", ReheatDonor = "FastBomber1";      // engine and air sounds: the T/A-30 Compass; reheat: the AB-4's first engine, as on the A-55B (pilot, 2026-12-25)
+
+        // Stock aircraft to copy the canopy glass maps, nozzle glow and terrain warning from, by key: the first that has it.
         static readonly string[] DonorKeys = { "trainer", "UFO", "Fighter1" };
         static System.Collections.Generic.List<Component> donors;
 
@@ -174,37 +176,20 @@ namespace SuperBuccaneerS1A
 
         static object FirstNozzle(Component aircraft) => Get<Array>(FirstJet(aircraft), "nozzles")?.GetValue(0);
 
+        // The first burner of the first Turbofan (the AB-4's nozzle1), the one the A-55B copies.
         static object FirstBurner(Component aircraft)
         {
-            var jetType = aircraft.GetType().Assembly.GetType("Turbojet", false);
-            if (jetType == null) return null;
-            foreach (var jet in aircraft.GetComponentsInChildren(jetType, true))
-            {
-                var nozzles = Get<Array>(jet, "nozzles");
-                if (nozzles == null) continue;
-                foreach (var nozzle in nozzles)
-                {
-                    var burners = Get<Array>(nozzle, "afterburners");
-                    if (burners != null && burners.Length != 0 && burners.GetValue(0) != null) return burners.GetValue(0);
-                }
-            }
-            return null;
+            var type = aircraft ? aircraft.GetType().Assembly.GetType("Turbofan", false) : null;
+            var nozzles = type == null ? null : Get<Array>(aircraft.GetComponentInChildren(type, true), "nozzles");
+            var burners = nozzles == null || nozzles.Length == 0 ? null : Get<Array>(nozzles.GetValue(0), "afterburners");
+            return burners == null || burners.Length == 0 ? null : burners.GetValue(0);
         }
 
-        // The first donor whose part (picked by `part`) has `name` set; the part is returned so scalars come from the same jet.
-        static object FromDonors(Component aircraft, Func<Component, object> part, string name, out string donorName)
+        static Component StockAircraft(Component aircraft, string jsonKey)
         {
-            foreach (var donor in Donors(aircraft))
-            {
-                var owner = part(donor);
-                var field = owner == null ? null : Fld(owner.GetType(), name);
-                var value = field?.GetValue(owner);
-                if (value is UnityEngine.Object unityObject ? (bool)unityObject : value != null) { donorName = donor.name; return owner; }
-            }
-            donorName = null;
-            return null;
+            var prefab = Get<GameObject>(AircraftBy(jsonKey), "unitPrefab");
+            return prefab ? prefab.GetComponent(aircraft.GetType()) : null;
         }
-
         // Awake: build every missing source before the game's own Awake/Start code and the first cockpit-sound switch use them.
         public static System.Collections.Generic.List<AudioSource> RepairAudio(Component aircraft, Component[] jets)
         {
@@ -212,42 +197,34 @@ namespace SuperBuccaneerS1A
             if (!aircraft) return built;
             var type = aircraft.GetType();
             if (Fld(type, "turbineAirAudio") == null) return built;              // 0.34.6: nothing to repair
-            var used = new System.Collections.Generic.HashSet<string>();
             int missing = 0;
+            var self = StockAircraft(aircraft, SoundDonor); var reheat = StockAircraft(aircraft, ReheatDonor);
+            object jetOf = self ? FirstJet(self) : null, nozzleOf = self ? FirstNozzle(self) : null, burnerOf = FirstBurner(reheat);
 
-            AudioSource Build(object target, Transform parent, Func<Component, object> part, string name)
+            AudioSource Build(object target, Transform parent, object owner, string name)
             {
                 if (target == null || Get<AudioSource>(target, name)) return null;
-                var owner = FromDonors(aircraft, part, name, out var from);
-                var source = owner == null ? null : CloneSource(Get<AudioSource>(owner, name), parent, "Audio " + name, aircraft);
-                if (source) { Set(target, name, source); built.Add(source); used.Add(from); }
+                var source = CloneSource(Get<AudioSource>(owner, name), parent, "Audio " + name, aircraft);
+                if (source) { Set(target, name, source); built.Add(source); }
                 else missing++;
                 return source;
             }
 
-            void Copy(object target, Func<Component, object> part, string name, bool onlyIfUnset)
+            void Copy(object target, object owner, string name)
             {
-                if (target == null) return;
+                if (target == null || owner == null) return;
                 var current = Fld(target.GetType(), name)?.GetValue(target);
                 bool unset = current == null || (current is UnityEngine.Object o && !o) || (current is float f && f == 0f);
-                if (onlyIfUnset && !unset) return;
-                var owner = FromDonors(aircraft, part, name, out var from);
-                if (owner != null) { Set(target, name, Fld(owner.GetType(), name).GetValue(owner)); used.Add(from); }
+                if (unset) Set(target, name, Fld(owner.GetType(), name)?.GetValue(owner));
             }
-
-            Func<Component, object> self = d => d, jetOf = FirstJet, nozzleOf = FirstNozzle, burnerOf = FirstBurner;
 
             bool fresh = !Get<AudioSource>(aircraft, "turbineAirAudio");
             foreach (var name in AircraftSources) Build(aircraft, aircraft.transform, self, name);
-            // Scalars go with the turbine-air source they tune, so they come from the same donor (never mixed); once only.
-            if (fresh)
+            // Scalars go with the turbine-air source they tune; once only.
+            if (fresh && self)
             {
-                var owner = FromDonors(aircraft, self, "turbineAirAudio", out var from);
-                if (owner != null)
-                {
-                    foreach (var name in AircraftScalars) Set(aircraft, name, Fld(type, name)?.GetValue(owner));
-                    foreach (var name in AircraftClips) Set(aircraft, name, Fld(type, name)?.GetValue(owner));
-                }
+                foreach (var name in AircraftScalars) Set(aircraft, name, Fld(type, name)?.GetValue(self));
+                foreach (var name in AircraftClips) Set(aircraft, name, Fld(type, name)?.GetValue(self));
             }
 
             var nozzleType = type.Assembly.GetType("JetNozzle", false);
@@ -260,7 +237,7 @@ namespace SuperBuccaneerS1A
                     Build(jet, jet.transform, jetOf, "turbineSpoolAudio");
                     Build(jet, jet.transform, jetOf, "turbineIntakeAudio");
                     foreach (var name in new[] { "interiorSpoolSound", "exteriorSpoolSound", "turbineAudioBasePitch", "turbineAudioPitchRange", "turbineAudioVolume" })
-                        Copy(jet, jetOf, name, true);
+                        Copy(jet, jetOf, name);
                     var own = Get<Array>(jet, "nozzles");
                     if (own != null) foreach (var nozzle in own) if (nozzle != null && !nozzles.Contains(nozzle)) nozzles.Add(nozzle);
                 }
@@ -273,7 +250,7 @@ namespace SuperBuccaneerS1A
             }
             foreach (var nozzle in nozzles)
             {
-                Copy(nozzle, nozzleOf, "thrustAudioVolume", true);
+                Copy(nozzle, nozzleOf, "thrustAudioVolume");
                 var burners = Get<Array>(nozzle, "afterburners");
                 if (burners == null) continue;
                 var parent = nozzle is Component c ? c.transform : aircraft.transform;
@@ -286,7 +263,7 @@ namespace SuperBuccaneerS1A
                     foreach (var name in new[] { "interiorSound", "exteriorSound" })
                     {
                         if (Get<AudioClip>(burner, name)) continue;
-                        if (ownClip) Set(burner, name, ownClip); else Copy(burner, burnerOf, name, true);
+                        if (ownClip) Set(burner, name, ownClip); else Copy(burner, burnerOf, name);
                     }
                     // 0.35 no longer has the stock clip "afterburner" the prefab's reheat source pointed at
                     var burnerSource = Get<AudioSource>(burner, "source");
@@ -295,7 +272,7 @@ namespace SuperBuccaneerS1A
                         burnerSource.clip = Get<AudioClip>(burner, "exteriorSound");
                         if (burnerSource.clip && burnerSource.loop && burnerSource.isActiveAndEnabled) burnerSource.Play();
                     }
-                    Copy(burner, burnerOf, "afterburnerVolume", true);
+                    Copy(burner, burnerOf, "afterburnerVolume");
                 }
                 // 0.35 has no stock material "engineglow_blue", the SB-3 nozzle glow particles' material
                 var glow = Get<ParticleSystem>(nozzle, "glow");
@@ -305,12 +282,12 @@ namespace SuperBuccaneerS1A
                     {
                         var stockGlow = Get<ParticleSystem>(FirstNozzle(donor), "glow");
                         var stockRenderer = stockGlow ? stockGlow.GetComponent<ParticleSystemRenderer>() : null;
-                        if (stockRenderer && stockRenderer.sharedMaterial) { glowRenderer.sharedMaterial = stockRenderer.sharedMaterial; used.Add(donor.name); break; }
+                        if (stockRenderer && stockRenderer.sharedMaterial) { glowRenderer.sharedMaterial = stockRenderer.sharedMaterial; break; }
                     }
             }
             if (built.Count != 0 || missing != 0)
-                Debug.Log("[Buccaneer] 0.35 audio repair: built " + built.Count + " sources from " + string.Join(", ", used) +
-                    (missing != 0 ? "; " + missing + " not found on any stock jet" : "") + ".");
+                Debug.Log("[Buccaneer] 0.35 audio repair: built " + built.Count + " sources from " + SoundDonor + ", reheat " + ReheatDonor +
+                    (missing != 0 ? "; " + missing + " not found there" : "") + ".");
             return built;
         }
 

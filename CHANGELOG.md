@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.4.1
+
+Requires Nuclear Option 0.35 and Blueprinter 2.2.0 or newer.
+
+Sound
+- Fixed: the afterburner played another aircraft's sound since 1.3.3. It now has a proper jet afterburner, in the cockpit, outside and far away
+- All engine sounds now come from one jet, the T/A-30 Compass
+
+Looks
+- Two more loading screens
+
 ## 1.4.0
 
 Requires Nuclear Option 0.35 and Blueprinter 2.2.0 or newer.
