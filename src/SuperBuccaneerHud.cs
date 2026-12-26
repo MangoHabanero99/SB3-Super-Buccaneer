@@ -281,8 +281,9 @@ namespace SuperBuccaneerS1A
             if (aoa != null) foreach (var a in ours.GetComponentsInChildren(aoa, true)) foreach (var n in new[] { "hornThreshold", "gradientMax" })
                 if (GameCompat.Fld(aoa, n) is FieldInfo f && f.FieldType == typeof(float)) { f.SetValue(a, StallDeg); set++; }
             if (set == 0) Debug.LogWarning("[Buccaneer] own HUD: no stall horn in " + stock.name + ", it keeps the stock angle.");
-            // no landing indexer on our HUD (pilot, 2026-12-25): the windscreen frame has its lamps, which read their angles off this one, so it is switched off, not removed
-            var indexer = Type.GetType(kind.indexer + ", Assembly-CSharp"); if (indexer != null) foreach (var i in ours.GetComponentsInChildren(indexer, true)) i.gameObject.SetActive(false);
+            // no landing indexer on our HUD (pilot, 2026-12-25), and none left switched off: the game shows a flat part whenever its 3D twin is off, and the indexer hides
+            // and shows the fuel gauge, so the flat one brought a second fuel gauge up. The lamps on the windscreen frame then use the FS-12's angles (Systems.AoaTarget).
+            var indexer = Type.GetType(kind.indexer + ", Assembly-CSharp"); if (indexer != null) foreach (var i in ours.GetComponentsInChildren(indexer, true)) UnityEngine.Object.DestroyImmediate(i.gameObject);
             if (!BlcGauge.Add(ours, physical)) Debug.LogWarning("[Buccaneer] own HUD: no gear icon in " + stock.name + ", so no BLC gauge.");
             return ours;
         }
