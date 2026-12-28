@@ -36,13 +36,13 @@ To update, replace the old `SB-3_Super_Buccaneer_<version>.dll` with the new one
 The single DLL holds the aircraft's code and its Blueprinter package. Blueprinter finds the package inside the DLL when the game loads. Check `BepInEx\LogOutput.log` or `Player.log` for:
 
 ```
-Super Buccaneer S.1A 1.4.1: runtime loaded, package SuperBuccaneerS1A_1.4.1.nobp embedded.
+Super Buccaneer S.1A 1.4.2: runtime loaded, package SuperBuccaneerS1A_1.4.2.nobp embedded.
 ```
 
 ## What's in it
 
 - **Weapons:** a rotating internal bomb bay and six wing pylons with standardised racks. The bay can also carry a 57mm cannon (150 rounds). The *AGR-50 Heart Piercer*, a six-round silo of fast laser-guided rockets, goes on the inner and middle pylons. The *SB-3 Pave Spike* laser designator pod can go on either outer pylon; each pod adds one laser target (2 without pods, up to 4 with two) and raises laser designation and ground spotting range to 20 km, the full range of the AGR-50.
-- **Aryx's weapon pack (optional):** with that mod installed as well, the pylons and the bomb bay also offer a selection of its weapons, a 450 kg drop tank and flare dispensers. The SB-3 only names them; none of the pack's content is in this mod, and without the pack they do not appear.
+- **Aryx's weapon pack (optional):** with that mod installed as well, the pylons and the bomb bay also offer a selection of its weapons, a jamming pod, a 450 kg drop tank and flare dispensers. The SB-3 only names them; none of the pack's content is in this mod, and without the pack they do not appear.
 - **Damage:** the airframe breaks up into 29 sections. Each section's skin shows stock-style damage (holes, tears and soot) that grows with its damage stage, the refuel probe can snap off, and wing roots and outer wings can fail from overstress.
 - **Engines:** twin Spey turbofans with variable nozzles that open for afterburner, reheat plumes that shift from blue to amber, and blown wings and flaps (BLC) for short takeoffs and slower landings. The BLC opens by itself at low speed (100 % up to 350 km/h, 0 % from 400), or set it by hand with the game's Custom Axis 1 (up and down arrow keys by default). On touchdown with the throttle at 0 % it shuts, and opens again when you add throttle. Its gauge is on the HUD, and it costs up to 10 % of dry thrust.
 - **Cockpit:** sharp digital screens whose green follows your HUD colour, with a start-up sequence.

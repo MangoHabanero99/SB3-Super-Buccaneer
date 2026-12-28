@@ -39,7 +39,7 @@ namespace SuperBuccaneerS1A
         // What has to wait until Blueprinter has put the SB-3 in the encyclopedia (GameCompat), which happens after the
         // plugins load. Checked every 2 s; once done, only a reloaded definition does any work.
         float nextCheck;
-        bool hudFailed, renamedFailed, shadersFailed;
+        bool hudFailed, renamedFailed, shadersFailed, loadsFailed;
 
         // 1.3.5: the SB-3 and the A-19 draw on one pool of airframes (SharedSupply)
         float nextSupply;
@@ -72,6 +72,11 @@ namespace SuperBuccaneerS1A
             {
                 try { OwnHud.GiveOwn(); }
                 catch (System.Exception e) { hudFailed = true; Logger.LogWarning("Super Buccaneer own HUD failed: " + e.Message); }
+            }
+            if (!loadsFailed)
+            {
+                try { PackLoads.Make(); }
+                catch (System.Exception e) { loadsFailed = true; Logger.LogWarning("Super Buccaneer PGM-400LR x4 failed: " + e.Message); }
             }
         }
     }

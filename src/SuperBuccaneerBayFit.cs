@@ -11,7 +11,6 @@ namespace SuperBuccaneerS1A
         {
             ("Aryx_SmallCruiseMissile1_Octo_Internal", .263f),   // AGM-76 Atlatl x8
             ("Aryx_FastAGM1_Internal_x6", .306f),                // AGM-27 Pyre x6
-            ("Aryx_GlideBomb400_Double_Internal", .166f),        // PGM-400LR x2
             ("Aryx_Wep_TuskoN_single internal", .030f),          // Tusko-N x1
         };
 

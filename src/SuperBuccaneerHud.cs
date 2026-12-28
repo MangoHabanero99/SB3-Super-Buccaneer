@@ -232,13 +232,50 @@ namespace SuperBuccaneerS1A
             return true;
         }
     }
+    // Overspeed warning from Mach 1.02 at sea level (pilot, 2026-12-28). The game's speed gauge flashes OVERSPEED, turns red and speaks while the speed is over its overspeedThreshold
+    // (the FS-12's: 580 m/s at any height). As on the A-55B (A55BOverspeed.cs) ours is an air pressure, so in thinner air the limit is higher. Over it the cockpit view shakes as the A-55B's
+    // (pilot, 2026-12-28), through the game's own Aircraft.ShakeAircraft: nothing pushes or slows the plane.
+    public sealed class OverspeedLimit : MonoBehaviour
+    {
+        public const float Sea = 1.02f * 340f, SeaDensity = 1.225f;   // m/s and kg/m3: the game's own sea level air (LevelInfo)
+        public Component gauge; public bool physical;                 // SpeedGauge or PhysicalSpeedGauge
+        FieldInfo limit, of, density, speed; Component aircraft; Action<float, float> shake;
+        public static float At(float airDensity) => Sea * Mathf.Sqrt(SeaDensity / Mathf.Clamp(airDensity, .01f, SeaDensity));
+        void LateUpdate()
+        {
+            if (limit == null) { limit = GameCompat.Fld(gauge.GetType(), "overspeedThreshold"); of = GameCompat.Fld(gauge.GetType(), "aircraft"); }
+            if (!aircraft)
+            {
+                aircraft = of.GetValue(gauge) as Component; if (!aircraft) return;   // not set up yet
+                var t = aircraft.GetType(); density = GameCompat.Fld(t, "airDensity"); speed = GameCompat.Fld(t, "speed");
+                var m = t.GetMethod("ShakeAircraft", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(float), typeof(float) }, null);
+                if (m != null) shake = (Action<float, float>)Delegate.CreateDelegate(typeof(Action<float, float>), aircraft, m); else Debug.LogWarning("[Buccaneer] overspeed: no ShakeAircraft in this game version, so no shake.");
+            }
+            FastWrite.Float(limit, gauge, At(FastRead.Float(density, aircraft, SeaDensity)));
+        }
+        // both HUDs stay loaded, so only the one in use shakes the view
+        void FixedUpdate()
+        {
+            if (!aircraft || shake == null || physical != Systems.Hud3D) return;
+            var s = Shake(FastRead.Float(speed, aircraft, 0f), At(FastRead.Float(density, aircraft, SeaDensity))); if (s.y > 0f) shake(s.x * Time.fixedDeltaTime, s.y * Time.fixedDeltaTime);
+        }
+        /// <summary>Slow and fast shake to add each second: the A-55B's strengths, full at 10 % over, times how fast the game lets each fade.</summary>
+        public static Vector2 Shake(float speed, float limit) { float over = Mathf.Clamp01((speed / limit - 1f) / .1f); return speed <= limit ? Vector2.zero : new Vector2(Mathf.Lerp(.06f, .35f, over) * 5f, Mathf.Lerp(.3f, .9f, over) * 4f); }
+        /// <summary>Puts the limit on one of our HUD copies; false if it has no such gauge.</summary>
+        public static bool Add(GameObject hud, string type, bool physical)
+        {
+            var t = Type.GetType(type + ", Assembly-CSharp"); var gauge = t != null ? hud.GetComponentInChildren(t, true) : null;
+            if (!gauge || GameCompat.Fld(t, "overspeedThreshold") == null || GameCompat.Fld(t, "aircraft") == null) return false;
+            GameCompat.Fld(t, "overspeedThreshold").SetValue(gauge, Sea); var own = hud.AddComponent<OverspeedLimit>(); own.gauge = gauge; own.physical = physical; return true;
+        }
+    }
     public static class OwnHud
     {
-        // one line per HUD: the parameters' field, the angle-of-attack display's, the landing indexer's and the fuel gauge's types, 3D or flat
-        static readonly (string field, string aoa, string indexer, string fuel, bool physical)[] Kinds =
+        // one line per HUD: the parameters' field, the angle-of-attack display's, the landing indexer's, the fuel gauge's and the speed gauge's types, 3D or flat
+        static readonly (string field, string aoa, string indexer, string fuel, string speed, bool physical)[] Kinds =
         {
-            ("HUDExtras", "AoADisplay", "AoAIndexer", "FuelGauge", false),
-            ("physicalHUDExtras", "NuclearOption.PhysicalHUD.PhysicalAoADisplay", "NuclearOption.PhysicalHUD.PhysicalAoAIndexer", "NuclearOption.PhysicalHUD.PhysicalFuelGauge", true),
+            ("HUDExtras", "AoADisplay", "AoAIndexer", "FuelGauge", "SpeedGauge", false),
+            ("physicalHUDExtras", "NuclearOption.PhysicalHUD.PhysicalAoADisplay", "NuclearOption.PhysicalHUD.PhysicalAoAIndexer", "NuclearOption.PhysicalHUD.PhysicalFuelGauge", "NuclearOption.PhysicalHUD.PhysicalSpeedGauge", true),
         };
         public const float StallDeg = 17f;   // horn, flashing STALL and the number's red end: just past the wing's peak (16), so hard turns up to it stay quiet
 
@@ -284,6 +321,7 @@ namespace SuperBuccaneerS1A
             // no landing indexer on our HUD (pilot, 2026-12-25), and none left switched off: the game shows a flat part whenever its 3D twin is off, and the indexer hides
             // and shows the fuel gauge, so the flat one brought a second fuel gauge up. The lamps on the windscreen frame then use the FS-12's angles (Systems.AoaTarget).
             var indexer = Type.GetType(kind.indexer + ", Assembly-CSharp"); if (indexer != null) foreach (var i in ours.GetComponentsInChildren(indexer, true)) UnityEngine.Object.DestroyImmediate(i.gameObject);
+            if (!OverspeedLimit.Add(ours, kind.speed, physical)) Debug.LogWarning("[Buccaneer] own HUD: no speed gauge in " + stock.name + ", so the stock overspeed warning.");
             if (!BlcGauge.Add(ours, physical)) Debug.LogWarning("[Buccaneer] own HUD: no gear icon in " + stock.name + ", so no BLC gauge.");
             return ours;
         }

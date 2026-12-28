@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.4.2
+
+Requires Nuclear Option 0.35 and Blueprinter 2.2.0 or newer.
+
+Loadouts
+- New in the bomb bay: PGM-400LR x4, in place of the x2 (needs Aryx's weapon pack)
+- New on the inner pylons: the AEC-124 Offensive Jammer, against the radars of ships and ground vehicles (needs Aryx's weapon pack)
+- Shorter lists on the pylons:
+  - Inner: AGM-48 x3, AGM-68 x2, GPO-500 x2, PAB-250LR x1 and x2, CBO-400 x2 removed. From Aryx's pack: AGR-37 x3, ARAD-45 x1, PGM-400LR x1
+  - Middle: PAB-250LR x1 removed. From Aryx's pack: AGR-37 x3
+  - Outer: PAB-80LR x1 removed. From Aryx's pack: IRM-S5 x1, AGM-27 x2, AGM-76 x2
+
+Flight
+- The overspeed warning now starts at Mach 1.02 at sea level, and higher as the air gets thinner. The cockpit view shakes while you are over it. Nothing breaks from it
+
+Fixes
+- Losing one section no longer drains the fuel tanks of the others
+- The afterburner sound in the cockpit starts again after the afterburner has been off
+
 ## 1.4.1
 
 Requires Nuclear Option 0.35 and Blueprinter 2.2.0 or newer.

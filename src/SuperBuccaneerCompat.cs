@@ -148,7 +148,7 @@ namespace SuperBuccaneerS1A
         }
 
         /// <summary>An aircraft definition by its key; null while the encyclopedia is not loaded or has none.</summary>
-        static UnityEngine.Object AircraftBy(string jsonKey)
+        internal static UnityEngine.Object AircraftBy(string jsonKey)
         {
             var instance = Type.GetType("Encyclopedia, Assembly-CSharp", false)?.GetProperty("i", AnyStatic)?.GetValue(null, null);
             if (Get<System.Collections.IEnumerable>(instance, "aircraft") is System.Collections.IEnumerable list)
@@ -267,6 +267,9 @@ namespace SuperBuccaneerS1A
                     }
                     // 0.35 no longer has the stock clip "afterburner" the prefab's reheat source pointed at
                     var burnerSource = Get<AudioSource>(burner, "source");
+                    // The game switches it off without reheat and on again; only playOnAwake starts it then. 0.35 set that on every stock plane (1.4.2).
+                    var stockSource = Get<AudioSource>(burnerOf, "source");
+                    if (burnerSource && stockSource) burnerSource.playOnAwake = stockSource.playOnAwake;
                     if (burnerSource && !burnerSource.clip)
                     {
                         burnerSource.clip = Get<AudioClip>(burner, "exteriorSound");
@@ -381,7 +384,7 @@ namespace SuperBuccaneerS1A
             }
             if (slots != 0) Debug.Log("[Buccaneer] 0.35 stock textures: filled " + slots + " empty slots (and took the stock values) on " + materials + " materials from " + string.Join(", ", donorNames) + ".");
         }
-        const string JsonKey = "SuperBuccaneerS1A_Local";
+        internal const string JsonKey = "SuperBuccaneerS1A_Local";
 
         // ---- physical HUD extras (0.35, 1.3.3) ----
         // Pilot, 2026-12-17 (relayed by the SB-10 session, confirmed here: "Yes"): "can you also ensure the HUD is part of the
