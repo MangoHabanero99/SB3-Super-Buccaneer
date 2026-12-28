@@ -17,16 +17,23 @@ namespace SuperBuccaneerS1A
     {
         public const string Guid = "superbuccaneer.sb3";   // pilot, 2026-11-29
 
-        // pilot, 2026-12-21: "Allow config toggle on/off on sharing pool with A-19 factory planes"
-        BepInEx.Configuration.ConfigEntry<bool> shareStock;
         // pilot, 2026-12-25: "config option to turn off RWR indicator and/or noise or change noise level"
         BepInEx.Configuration.ConfigEntry<bool> rwrLight; BepInEx.Configuration.ConfigEntry<int> rwrVolume;
 
         void Awake()
         {
-            shareStock = Config.Bind("Aircraft stock", "Share stock with the A-19", true,
-                "On: the SB-3 and the A-19 Brawler draw on one pool of airframes, so missions and factories that supply A-19s supply SB-3s too. " +
-                "Off: the SB-3 has only the stock a mission gives it, often none. The host's setting counts; a change takes effect with the next mission.");
+            // where the SB-3's stock comes from (FactoryStock; pilot, 2026-12-28), as the A-55B's settings: from the next mission on
+            const string stock = "Aircraft stock", next = " Takes effect when the next mission starts. In multiplayer the host's setting counts.";
+            var on = Config.Bind(stock, "SB-3s in missions", true, "The main switch. On: each time a factory finishes an A-19 Brawler its side also gets one SB-3, a mission's starting A-19s count the same way, and PALA builds SB-3s in Cold Front. Off: missions give nobody an SB-3, neither players nor the AI, and the settings below do nothing. Free flights, and missions made with SB-3s in them, always have them." + next);
+            FactoryStock.InMissions = on.Value; on.SettingChanged += (s, e) => FactoryStock.InMissions = on.Value;
+            foreach (var map in FactoryStock.Maps)
+            {
+                var who = Config.Bind(stock, map.name, map.sides, new BepInEx.Configuration.ConfigDescription("Which side's factories supply SB-3s on this map. Free flights are not affected." + next, new BepInEx.Configuration.AcceptableValueList<string>(FactoryStock.Both, FactoryStock.Bdf, FactoryStock.Pala, FactoryStock.None)));
+                map.sides = who.Value; who.SettingChanged += (s, e) => map.sides = who.Value;
+            }
+            // 7 (pilot, 2026-12-28: "1 every 3.5 minutes as the default"; two factories)
+            var minutes = Config.Bind(stock, "Cold Front minutes per factory", 7, new BepInEx.Configuration.ConfigDescription("In Cold Front PALA has no A-19 factories; two of its six T/A-30 factories (Pathara and Kramenka) build the SB-3 instead. How long each takes for one: at 7 PALA gets two every 7 minutes, one every 3.5 on average." + next, new BepInEx.Configuration.AcceptableValueRange<int>(1, 60)));
+            FactoryStock.SwitchedMinutes = minutes.Value; minutes.SettingChanged += (s, e) => FactoryStock.SwitchedMinutes = minutes.Value;
             rwrLight = Config.Bind("Radar warning (RWR)", "Dash light", true, "Off: the RWR light on the SB-3's dash stays dark when a radar finds or locks you.");
             rwrVolume = Config.Bind("Radar warning (RWR)", "Lock tone volume", 100, new BepInEx.Configuration.ConfigDescription(
                 "Loudness in percent of the SB-3's own pulsing tone while a radar has you locked. 0 is silent, 100 is normal, 200 is twice as loud. The game's own warnings are not changed.",
@@ -41,20 +48,9 @@ namespace SuperBuccaneerS1A
         float nextCheck;
         bool hudFailed, renamedFailed, shadersFailed, loadsFailed;
 
-        // 1.3.5: the SB-3 and the A-19 draw on one pool of airframes (SharedSupply)
-        float nextSupply;
-        bool supplyFailed; int supplyErrors;
-
         void Update()
         {
-            if (!supplyFailed && UnityEngine.Time.unscaledTime >= nextSupply)
-            {
-                nextSupply = UnityEngine.Time.unscaledTime + SharedSupply.Every;
-                SharedSupply.Enabled = shareStock.Value;
-                try { SharedSupply.Step(); supplyErrors = 0; }
-                catch (System.Exception e) when (++supplyErrors < 5) { nextSupply = UnityEngine.Time.unscaledTime + 5f; }     // a mission closing under it: tried again
-                catch (System.Exception e) { supplyFailed = true; Logger.LogWarning("Super Buccaneer shared A-19 stock stopped: " + (e.InnerException ?? e).Message); }
-            }
+            FactoryStock.Step();
             if (UnityEngine.Time.unscaledTime < nextCheck) return;
             nextCheck = UnityEngine.Time.unscaledTime + 2f;
             Systems.RwrLight = rwrLight.Value; Systems.RwrVolume = rwrVolume.Value / 100f;

@@ -17,7 +17,8 @@ The release is a single BepInEx plugin, `SuperBuccaneer.Runtime.dll`, published 
 | `PackLoads`, `BayFit`: bay loads from Aryx's weapon pack, made or moved in the player's game | [`src/SuperBuccaneerPackLoads.cs`](src/SuperBuccaneerPackLoads.cs), [`BayFit`](src/SuperBuccaneerBayFit.cs) |
 | `HookAssist`: lowers the tail hook and keeps the cable from slamming the nose down, and sends the hook off with a lost tail | [`src/SuperBuccaneerHookAssist.cs`](src/SuperBuccaneerHookAssist.cs) |
 | `AiLow`: the AI's low flight. `AiLowLaw` picks the height, `TfrLaw` and `TfrCore` hold it, and `SB3ControlsFilter`, the SB-3's own version of the game's `ControlsFilter`, applies it for an SB-3 flown by the AI. Nothing in the game is patched | [`src/SuperBuccaneerAiLow.cs`](src/SuperBuccaneerAiLow.cs), [`AiLowLaw`](src/SuperBuccaneerAiLowLaw.cs), [`TfrLaw`](src/SuperBuccaneerTfrLaw.cs), [`TfrCore`](src/SuperBuccaneerTfrCore.cs), [`ControlsFilter`](src/SuperBuccaneerControlsFilter.cs) |
-| `SharedSupply`: one pool of airframes for the SB-3 and the A-19 (host only, can be turned off in the config) | [`src/SuperBuccaneerSharedSupply.cs`](src/SuperBuccaneerSharedSupply.cs) |
+| `FactoryStock`: SB-3s from A-19 factories, and PALA's own in Cold Front (host only, settings in the config) | [`src/SuperBuccaneerFactoryStock.cs`](src/SuperBuccaneerFactoryStock.cs) |
+| `CockpitCamera`: the cockpit on the game's cockpit camera while you look from it | [`src/SuperBuccaneerCockpitCamera.cs`](src/SuperBuccaneerCockpitCamera.cs) |
 | `SpawnRealign`: puts the airframe back in place on a spawn's first physics steps | [`src/SuperBuccaneerSpawnRealign.cs`](src/SuperBuccaneerSpawnRealign.cs) |
 | `GameCompat`: game 0.35 compatibility | [`src/SuperBuccaneerCompat.cs`](src/SuperBuccaneerCompat.cs) |
 | `SuperBuccaneerS1A.Plugin`: the BepInEx plugin (`superbuccaneer.sb3`) | [`src/SuperBuccaneerPlugin.cs`](src/SuperBuccaneerPlugin.cs) |

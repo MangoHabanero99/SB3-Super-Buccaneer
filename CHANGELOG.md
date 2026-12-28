@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.4.3
+
+Requires Nuclear Option 0.35 and Blueprinter 2.2.0 or newer.
+
+Fixes
+- The static noise when you pick the SB-3 in the aircraft menu is gone (since 1.4.2)
+
+Factories and stock
+- The SB-3 no longer shares its stock with the A-19. Each time a factory finishes an A-19, its side also gets one SB-3, in a stock of its own. A mission's starting A-19s count the same way
+- Cold Front: PALA now gets the SB-3 instead of BDF. It starts with one, and two of its factories (at Pathara and Kramenka) build two more every 7 minutes
+- New settings, the host's count, from the next mission: turn SB-3s in missions on or off, choose which side gets them on each map, and set the build time in Cold Front. They replace "Share stock with the A-19"
+
+Cockpit
+- The world outside is drawn from the same distance as in the game's own aircraft, so far terrain keeps its detail. The cockpit is drawn by the game's cockpit camera, so nothing close to your head should be cut open
+
 ## 1.4.2
 
 Requires Nuclear Option 0.35 and Blueprinter 2.2.0 or newer.

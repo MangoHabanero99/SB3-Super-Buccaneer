@@ -955,7 +955,7 @@ namespace SuperBuccaneerS1A
             UnhookRwr();
             if (aircraft) bayLoadoutEvent?.RemoveEventHandler(aircraft, (Action)InvalidateBayOrder);
             if (aircraft && aircraftOnSetGearHandler != null) aircraftOnSetGear?.GetRemoveMethod(true)?.Invoke(aircraft, new object[] { aircraftOnSetGearHandler });
-            CockpitShadows.Release(this);
+            CockpitShadows.Release(this); CockpitCamera.Release(this);
             ownAirframeHider?.Dispose();
             bayCamErrors.Unhook();
             if (!Application.isPlaying) return;
@@ -4409,19 +4409,13 @@ namespace SuperBuccaneerS1A
             }
         }
 
-        // 0.5.4: first-spawn cockpit view. CameraCockpitState.EnterState sets the main camera's near clip to 0.2 m, but the
-        // aircraft selection menu is destroyed right after the spawn and its OnDestroy sets it to 1 m. Stock cockpits draw
-        // their interior with the separate cockpit camera, but this canopy, windshield frame and coaming are on the main
-        // camera, so everything within 1 m of the eye vanished until the view was changed. Restore 0.2 m while the main
-        // camera is in cockpit mode on this aircraft.
-        // 0.11.28: at 0.2 m the canopy still peeked open at the screen edges. With a wide field of view, a point well off the
-        // view axis has a small view depth, and the sliding canopy's top bar is 0.275 m above the eye (Blender v.54), before
-        // the game's head motion (up to 0.15 m with G, 0.15 m seat raise, 0.2 m lean). In this cockpit the main camera
-        // now uses 0.05 m and is set back to the game's 0.2 m on leaving it, unless another camera state has set its own.
-        public const float CockpitNearClip = .05f, StockCockpitNearClip = .2f;
+        // 0.5.4: first-spawn cockpit view. CameraCockpitState.EnterState sets the main camera's near clip to 0.2 m, but the aircraft selection menu is destroyed right after the spawn and
+        // its OnDestroy sets it to 1 m: 0.2 m is put back while the main camera is in cockpit mode on this aircraft.
+        // 1.4.3 (pilot, 2026-12-28): never closer than the game's 0.2 m, so the far map keeps its detail. What stands nearer is drawn by the game's cockpit camera (SuperBuccaneerCockpitCamera.cs);
+        // from 0.11.28 to 1.4.2 our cockpit was on the main camera, at 0.05 m.
+        public const float StockCockpitNearClip = .2f;
         static FieldInfo camInstance, camMode, camFollowing, camMain;
         static bool camLookupDone;
-        Camera nearClipCamera;
         public static bool ResolveCockpitCamera(Type anyGameType)
         {
             if (camLookupDone) return camInstance != null && camMode != null && camFollowing != null && camMain != null;
@@ -4444,23 +4438,14 @@ namespace SuperBuccaneerS1A
 
         void KeepCockpitNearClip()
         {
-            if (!aircraft || !ResolveCockpitCamera(aircraft.GetType())) return;
+            if (!aircraft || !ResolveCockpitCamera(aircraft.GetType())) { CockpitCamera.Release(this); return; }
             var manager = ReadRef(camInstance, null) as UnityEngine.Object;
             bool inCockpit = manager && FastRead.Int(camMode, null, -1) == 0 &&
                              ReadRef(camFollowing, manager) is UnityEngine.Object following && following == aircraft;
             var camera = manager ? ReadRef(camMain, manager) as Camera : null;
             CockpitShadows.Keep(this, inCockpit && camera);   // 0.11.41: fine sun shadows in this cockpit (SuperBuccaneerViewFixes.cs)
-            if (!inCockpit || !camera)
-            {
-                // Leaving this cockpit: hand back the game's cockpit value if no other camera state has changed it since.
-                if (nearClipCamera && Mathf.Abs(nearClipCamera.nearClipPlane - CockpitNearClip) < 1e-4f)
-                    nearClipCamera.nearClipPlane = StockCockpitNearClip;
-                nearClipCamera = null;
-                return;
-            }
-            if (Mathf.Abs(camera.nearClipPlane - CockpitNearClip) < 1e-4f) return;
-            camera.nearClipPlane = CockpitNearClip;
-            nearClipCamera = camera;
+            CockpitCamera.Keep(this, aircraft, inCockpit ? camera : null);
+            if (inCockpit && camera && camera.nearClipPlane > StockCockpitNearClip) camera.nearClipPlane = StockCockpitNearClip;
         }
 
         // Use each native engine's RPM, including idle and shutdown spool-down.
@@ -5327,7 +5312,7 @@ namespace SuperBuccaneerS1A
         {
             if (!bayCam || Time.time < bayCamMaskNext) return;
             bayCamMaskNext = Time.time + 2f;
-            int own = BayCameraSetup.AircraftLayers(transform);
+            int own = BayCameraSetup.AircraftLayers(transform) | 1 << 3 | 1 << 14;      // in the cockpit view our parts are on those (CockpitCamera)
             int mask = bayCamStockMask | own;
             if (bayCam.cullingMask != mask) bayCam.cullingMask = mask;
         }
