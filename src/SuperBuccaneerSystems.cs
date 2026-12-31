@@ -76,12 +76,7 @@ namespace SuperBuccaneerS1A
         [SerializeField] Quaternion canopyLatchRest;
         const float CanopyLatchTravel = .12f, CanopyLatchDegrees = 48f;
         FieldInfo canopyOpenAmount;
-        // Static crew meshes follow the native pilots: hidden once that pilot has ejected or died.
-        [SerializeField] Component[] crew;
-        [SerializeField] Renderer[] crewRenderers;
-        FieldInfo pilotEjected;
-        // Afterburner: a vertical twin of each native (flat) flame mirrors its enabled state and material.
-        [SerializeField] Renderer[] flames, flameTwins;
+        FieldInfo aircraftPilots, pilotEjected;
         // Extra canopy jettison thump anchored to the aircraft (the native one rides on the departing canopy).
         bool[] canopyGone;
         AudioSource thump;
@@ -118,7 +113,6 @@ namespace SuperBuccaneerS1A
         float crewDismountCollidersAt = -1f;
         public const float CrewDismountColliderRefresh = .25f;
 
-        public void ConfigureFlames(Renderer[] primary, Renderer[] twins) { flames = primary; flameTwins = twins; }
 
         // 0.11.6: the first stage moved from 80 to 90 HP. The stage meshes are cumulative (Blender v.29): every opening
         // of one stage is in the next, so a skin never looks repaired as HP falls. The wing-loss centre-skin scar is
@@ -1498,7 +1492,6 @@ namespace SuperBuccaneerS1A
         }
         MethodInfo bayOpenDoor;
         FieldInfo bayOpenTimer;
-        public float BayLastQueuedRelease => bayNextSlot - bayReleaseSpacingMin;
         public AnimationClip bayTrack;
         [SerializeField] Transform bayDoorNode;
         [SerializeField] Component bayDoorDriver;
@@ -1682,17 +1675,6 @@ namespace SuperBuccaneerS1A
         [SerializeField] Transform noseSteer;
         [SerializeField] Quaternion noseSteerRest = Quaternion.identity;
         public void ConfigureNoseSteering(Transform pivot) { noseSteer = pivot; noseSteerRest = pivot.localRotation; }
-
-        void UpdateFlames()
-        {
-            if (flames == null || flameTwins == null) return;
-            for (int i = 0; i < Mathf.Min(flames.Length, flameTwins.Length); i++)
-            {
-                if (!flames[i] || !flameTwins[i]) continue;
-                flameTwins[i].enabled = flames[i].enabled;
-                if (flameTwins[i].sharedMaterial != flames[i].sharedMaterial) flameTwins[i].sharedMaterial = flames[i].sharedMaterial;
-            }
-        }
 
         void PlayJettisonThump(Component canopy)
         {
@@ -1983,8 +1965,6 @@ namespace SuperBuccaneerS1A
             canopyLatchRest = latch.localRotation;
         }
 
-        public void ConfigureCrew(Component[] pilots, Renderer[] renderers) { crew = pilots; crewRenderers = renderers; }
-
         // 0.8.1 cockpit rudder pedals. The game's Cockpit component moves the stick and throttles but has no pedals, so each hinged
         // pedal node swings about its own local X from its rest rotation. pedalSigns is +1 where positive yaw (right rudder) pushes the
         // pedal forward and -1 where it lets it return.
@@ -2080,18 +2060,6 @@ namespace SuperBuccaneerS1A
             renderer.enabled = false;
             if (particles.isPlaying || particles.particleCount > 0)
                 particles.Stop(false, ParticleSystemStopBehavior.StopEmittingAndClear);
-        }
-
-        void UpdateCrew()
-        {
-            if (crew == null || crewRenderers == null) return;
-            for (int i = 0; i < Mathf.Min(crew.Length, crewRenderers.Length); i++)
-            {
-                if (!crew[i] || !crewRenderers[i]) continue;
-                if (pilotEjected == null) pilotEjected = Field(crew[i], "ejected");
-                bool gone = ReadFlag(pilotEjected, crew[i]);
-                if (gone) crewRenderers[i].enabled = false;
-            }
         }
 
         // Every collider that belongs to this aircraft. In Complex Physics the jointed hit hulls and the crew capsule are
@@ -2634,13 +2602,13 @@ namespace SuperBuccaneerS1A
         int EjectedCrewCount()
         {
             int n = 0;
-            if (crew != null)
-                foreach (var pilot in crew)
+            if (aircraftPilots == null) aircraftPilots = Field(aircraft, "pilots");
+            if (aircraftPilots?.GetValue(aircraft) is Component[] pilots)
+                foreach (var pilot in pilots)
                 {
                     if (!pilot) continue;
                     if (pilotEjected == null) pilotEjected = Field(pilot, "ejected");
-                    bool ejected = ReadFlag(pilotEjected, pilot);
-                    if (ejected) n++;
+                    if (ReadFlag(pilotEjected, pilot)) n++;
                 }
             return n;
         }
@@ -2654,6 +2622,7 @@ namespace SuperBuccaneerS1A
             // 1.1.1 performance: every cached or event-driven state starts over when the aircraft is (re)enabled.
             cockpitViewedLast = false;
             gearStowedPosed = false;
+            leverAt = -1f;
             damageReadPending = detachDirty = breakDirty = true;
             selfHullSigned = crewIgnoreSigned = false;
             exhaustRateShown = null;
@@ -2671,6 +2640,9 @@ namespace SuperBuccaneerS1A
                 CaptureDeck();
                 gameObject.AddComponent<SpawnRealign>().systems = this;
                 repairedAudio = GameCompat.RepairAudio(aircraft, jets);
+                // Before the spawn enters the cockpit view, which switches doppler off for this list. Added in Start only, they missed it and kept doppler: at every shift of the floating
+                // origin (1,024 m) the engine's air sound played at 20 times its speed for one audio block, a tick of static until the first view change (B2, recorded 2026-12-30).
+                GameCompat.RegisterRepairedAudio(aircraft, repairedAudio);
                 GameCompat.RepairWarningLights(aircraft);
                 GameCompat.FillStockTextures(aircraft);
             }
@@ -2759,6 +2731,7 @@ namespace SuperBuccaneerS1A
             if (networkedField == null || networkedField.FieldType != typeof(bool) || ReadFlag(networkedField, aircraft)) return;
             FreezePreviewBodies();
             previewHeld = true;
+            HookAssist.ForBase(aircraft);   // 1.4.4: the tail hook only from the Hyperion
         }
 
         // 0.6.5: the held (kinematic) hangar preview settles on its springs like a simulated one, so it sags as the loadout
@@ -2927,7 +2900,6 @@ namespace SuperBuccaneerS1A
         // 0.11.15 Annex carrier elevator shift: retired in 1.2.1 (code scan). The Annex carrier left the spawn hangars in
         // 0.11.35 (land hangars only), so the runtime shift never fired; it still reflected on the spawning hangar for the
         // first second of every spawn. The constants stay for the retired editor sweep (SuperBuccaneerCarrier).
-        public const string CarrierElevatorUnit = "AssaultCarrier1";
         public const float CarrierElevatorShiftAft = 1.0f;
 
         void FixedUpdate()
@@ -3259,7 +3231,6 @@ namespace SuperBuccaneerS1A
         float[] wingStationRatio, wingStationDamage, wingStationOverTime, wingFlexShown;
         bool[] wingStationFailed;
         Vector3 wingLoadVelocity; float wingLoadTime = -1f, wingLoadG = 1f;
-        public float WingLoadFactor => wingLoadG;
         public float WingStationRatio(int station) => wingStationRatio != null && station >= 0 && station < wingStationRatio.Length ? wingStationRatio[station] : 0f;
 
         public void ConfigureWingLoads(Component[] stationParts, float[] stationX, float[] liftFraction, float[] liftArm, float[] ultimate,
@@ -3677,15 +3648,29 @@ namespace SuperBuccaneerS1A
         //           its currently going off if ANY engine dmg happens"): damage alone (condition below 1) no longer flashes it.
         //           Turbojet.engineFire is never set or read by the game (0.34.6 IL), so it is not read. A lamp stays dark
         //           until its engine has been seen running, so an uninitialised engine (hangar preview) does not light it.
-        // The gear lever needs no code: "gearLever slide" is a track of the gear clip that Pose samples (down at 0, up at 90 of 120).
+        // The gear lever follows the command, not the legs (pilot, 2026-12-30: "the lever should flip down and up at the beginning of the gear animation. Not at the rate at which the wheels
+        // go down"), as on the A-55B. It is still a track of the gear clip, for its two ends; this writes it after each sample. Once the crew has left it stays where it is.
+        [SerializeField] Transform gearLever; [SerializeField] Vector3 gearLeverDown, gearLeverUp;
+        const float LeverFlip = .25f;      // s
+        float leverAt = -1f; FieldInfo gearCommand;
+        public void ConfigureGearLever(Transform lever, Vector3 down, Vector3 up) { gearLever = lever; gearLeverDown = down; gearLeverUp = up; }
+        void UpdateGearLever(float dt)
+        {
+            if (!gearLever || !aircraft) return;
+            if (leverAt < 0f || !aircraftEjectionSeen)
+            {
+                if (gearCommand == null) gearCommand = Field(aircraft, "gearDeployed");
+                float to = ReadFlag(gearCommand, aircraft) ? 0f : 1f; leverAt = leverAt < 0f ? to : Mathf.MoveTowards(leverAt, to, dt / LeverFlip);
+            }
+            gearLever.localPosition = Vector3.Lerp(gearLeverDown, gearLeverUp, Mathf.SmoothStep(0f, 1f, leverAt));
+        }
         // Aircraft.SetCockpitRenderers switches every cockpitRenderers entry on in the cockpit view and off outside it, so the lamps
         // and the missile-warning row are kept out of that list; they follow lampHost (the dash, which is in it) instead: dark
         // whenever the dash is hidden.
         [SerializeField] Renderer lampFlaps, lampBlc, lampHook, lampBrake, lampFireL, lampFireR, lampHost;
         [SerializeField] Renderer[] lampFollowers;
         [SerializeField] Component jetLeft, jetRight;
-        public float lampFlapsOn = .05f, lampBlcOn = .5f, lampBrakeOn = .05f, lampHookOn = .05f, lampFlashHz = 2f;
-        // lampFlashHz is unused since 1.0.3 and lampHookOn since 1.2.1 (both kept: serialized fields)
+        public float lampFlapsOn = .05f, lampBlcOn = .5f, lampBrakeOn = .05f;
         FieldInfo jetOperable;
         bool fireArmedL, fireArmedR;
         public void ConfigureLamps(Renderer flaps, Renderer blc, Renderer hook, Renderer brakeLamp, Renderer fireL, Renderer fireR, Component left, Component right,
@@ -3784,7 +3769,6 @@ namespace SuperBuccaneerS1A
         public float gMeterDegreesPerG = 23f, gMeterMin = -3f, gMeterMax = 9f, gMeterLag = .12f;
         FieldInfo aircraftAccel;
         float gMeterShown = 1f;
-        public float IndicatedG => gMeterShown;
         public void ConfigureAccelerometer(Transform needle, Vector3 axisInParent, float degreesPerG)
         {
             gMeterNeedle = needle; gMeterRest = needle ? needle.localRotation : Quaternion.identity;
@@ -3900,24 +3884,11 @@ namespace SuperBuccaneerS1A
         // 0.9.1 throttle levers: Cockpit.Throttle.Animate turns each pivot throttle x range in Update; this LateUpdate overrides it with a
         // longer travel and an afterburner gate. Dry power runs 0 -> throttleMil (0.88, full dry thrust: Turbojet.throttleRemap) over
         // throttleMilDegrees, the lever holds at MIL up to throttleAfterburnerStart (0.90, where JetNozzle afterburners start), then the
-        // afterburner range (0.90 -> 1) adds throttleAfterburnerDegrees. The v.22 grips clear the dash up to about 98 deg.
+        // afterburner range (0.90 -> 1) adds throttleAfterburnerDegrees. Sliders from 1.1.1 to 1.4.3; levers on a low quadrant since Blender v.134
+        // (pilot, 2026-12-30: "levers that move in an arc"): the pivots stand on the arch's axis under the console, and both angles are those of the printed scale.
         [SerializeField] Transform[] throttlePivots;
         public float throttleMil = .88f, throttleAfterburnerStart = .9f, throttleMilDegrees = 60f, throttleAfterburnerDegrees = 20f;
         public void ConfigureThrottleLevers(Transform[] pivots) { throttlePivots = pivots; }
-        // 1.1.1 (Blender v.78, Cockpit v.21, pilot): the levers are sliders. With throttleSlideMil > 0 each pivot slides from its
-        // rest position along throttleSlideAxis (a unit vector in the pivot's parent space) instead of turning: throttleSlideMil
-        // metres to MIL, held to throttleAfterburnerStart, then throttleSlideAfterburner more through the afterburner, so the grip
-        // crosses the console's amber reheat mark where the afterburners light. Native Cockpit.Throttle is set to neither rotate
-        // nor move (SuperBuccaneerSync.ConfigureControls), so nothing fights the slide.
-        [SerializeField] Vector3[] throttleRestPositions;
-        [SerializeField] Vector3 throttleSlideAxis;
-        public float throttleSlideMil, throttleSlideAfterburner;
-        public void ConfigureThrottleSlide(Vector3 axisInParent, float milMetres, float afterburnerMetres)
-        {
-            throttleRestPositions = new Vector3[throttlePivots.Length];
-            for (int i = 0; i < throttlePivots.Length; i++) throttleRestPositions[i] = throttlePivots[i].localPosition;
-            throttleSlideAxis = axisInParent.normalized; throttleSlideMil = milMetres; throttleSlideAfterburner = afterburnerMetres;
-        }
         public static float ThrottleLeverAngle(float throttle, float mil, float abStart, float milDegrees, float abDegrees)
         {
             throttle = Mathf.Clamp01(throttle);
@@ -3928,13 +3899,6 @@ namespace SuperBuccaneerS1A
         public void AnimateThrottleLevers(float throttle)
         {
             if (throttlePivots == null) return;
-            if (throttleSlideMil > 0f && throttleRestPositions != null && throttleRestPositions.Length == throttlePivots.Length)
-            {
-                float d = ThrottleLeverAngle(throttle, throttleMil, throttleAfterburnerStart, throttleSlideMil, throttleSlideAfterburner);
-                for (int i = 0; i < throttlePivots.Length; i++)
-                    if (throttlePivots[i]) { throttlePivots[i].localPosition = throttleRestPositions[i] + throttleSlideAxis * d; throttlePivots[i].localRotation = Quaternion.identity; }
-                return;
-            }
             float angle = ThrottleLeverAngle(throttle, throttleMil, throttleAfterburnerStart, throttleMilDegrees, throttleAfterburnerDegrees);
             foreach (var pivot in throttlePivots) if (pivot) pivot.localEulerAngles = new Vector3(angle, 0f, 0f);
         }
@@ -3956,6 +3920,7 @@ namespace SuperBuccaneerS1A
         // for the local pilot only, dropping as soon as Unit.CheckIsTarget(aircraft) reports false.
         public float rwrBlink = .2f, rwrDetected = 1f, rwrFlashHz = 4f, rwrTargetHold = 2.5f, rwrLockCheck = .25f;
         public float rwrToneHz = 1200f, rwrTonePulses = 8f, rwrToneDuty = .55f, rwrToneVolume = .35f;
+        const float RwrLevel = .8f;   // pilot, 2026-12-30: 20 % quieter by default. Here, not in the setting: every config file already holds 100, which now means this level
         public static bool RwrLight = true; public static float RwrVolume = 1f;   // the plugin's settings; volume on top of rwrToneVolume, 0 = silent
         Delegate rwrHandler;
         FieldInfo rwrField, rwrIsTarget, rwrDetectedField, rwrEmitter;
@@ -4104,7 +4069,7 @@ namespace SuperBuccaneerS1A
                             break;
                         }
             }
-            rwrSource.volume = rwrToneVolume * RwrVolume;
+            rwrSource.volume = rwrToneVolume * RwrLevel * RwrVolume;
             if (!rwrSource.isPlaying) rwrSource.Play();
         }
 
@@ -4502,6 +4467,7 @@ namespace SuperBuccaneerS1A
             bool play = Application.isPlaying;
             bool viewed = !play || CockpitViewed;
             bool viewEntered = play && viewed && !cockpitViewedLast;
+            if (play && viewed != cockpitViewedLast) GameCompat.ReheatFor(jets, viewed);
             cockpitViewedLast = viewed;
             if (play) UpdateVisualRelevance();
             UpdateDamageVisuals();
@@ -4545,6 +4511,7 @@ namespace SuperBuccaneerS1A
                     AnimateThrottleLevers(Read(throttle, inputs));
                 }
             }
+            if (play) UpdateGearLever(Time.deltaTime);
             float weight = Mathf.Clamp01((.18f - retraction) / .18f);
             // 1.1.1 performance: with the gear fully up the weight is 0, so the loop below adds no suspension travel or
             // steering and only repeats "landing light off". It runs once in that state and then waits for the gear to move.
@@ -4624,8 +4591,6 @@ namespace SuperBuccaneerS1A
                 KeepCockpitNearClip();
             }
             AnimateCanopies(Time.deltaTime);
-            UpdateCrew();
-            UpdateFlames();
             int jetCount = jets?.Length ?? 0;
             if (exhaustRateShown == null || exhaustRateShown.Length != jetCount)
             {
@@ -4742,7 +4707,7 @@ namespace SuperBuccaneerS1A
         // still only rewritten when its value changes (ledShown), so the faster rate costs almost nothing.
         public const float StoresReadoutSeconds = .05f;
         public const string LedTextChars = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-./()";
-        public const int LedBlank = 10, LedDash = 11, LedSlash = 12, LedTextColumns = 10;
+        public const int LedBlank = 10, LedSlash = 12, LedTextColumns = 10;
         static readonly int BaseMapST = Shader.PropertyToID("_BaseMap_ST");
         MaterialPropertyBlock ledBlock;
         readonly System.Collections.Generic.Dictionary<Renderer, int> ledShown = new System.Collections.Generic.Dictionary<Renderer, int>();
@@ -4776,9 +4741,10 @@ namespace SuperBuccaneerS1A
         static MethodInfo MethodOf(Type type, string name) =>
             type?.GetMethod(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance, null, Type.EmptyTypes, null);
 
+        internal bool CellsCovered { get; set; }     // Readouts' pages lie over every cell and the cells are not drawn
         void SetLedCell(Renderer r, int cell, bool text)
         {
-            if (!r) return;
+            if (!r || CellsCovered) return;
             if (ledShown.TryGetValue(r, out var shown) && shown == cell) return;
             ledShown[r] = cell;
             if (ledBlock == null) ledBlock = new MaterialPropertyBlock();
@@ -4833,7 +4799,7 @@ namespace SuperBuccaneerS1A
 
         void ShowNumber(Renderer[] cells, int value)
         {
-            if (cells == null || cells.Length == 0) return;
+            if (CellsCovered || cells == null || cells.Length == 0) return;
             var d = LedDigits(value, cells.Length);
             for (int i = 0; i < cells.Length; i++) SetLedCell(cells[i], d[i], false);
         }
@@ -4885,6 +4851,7 @@ namespace SuperBuccaneerS1A
         internal bool JammerSelected => shownCmMode == 1; internal int FlaresNow => Mathf.Max(0, shownFlares); internal int LaserOnNow => Mathf.Max(0, shownLaserOn); internal int LaserMaxNow => Mathf.Max(0, shownLaserAvail);
         internal string WeaponNow => shownWeaponName; internal int WeaponQtyNow => shownQty; internal UnityEngine.Object WeaponInfoNow { get; private set; }     // quantity int.MinValue: no weapon station
 
+        bool overheadWarned, bayScreenWarned;
         void UpdateOverhead()
         {
             if (!CockpitViewed) { overheadViewed = false; return; }
@@ -4940,8 +4907,7 @@ namespace SuperBuccaneerS1A
                 }
                 if (refresh || name != shownWeaponName)
                 {
-                    var text = LedText(name, ledWeaponName?.Length ?? 0);
-                    for (int i = 0; i < text.Length; i++) SetLedCell(ledWeaponName[i], text[i], true);
+                    if (!CellsCovered) { var text = LedText(name, ledWeaponName?.Length ?? 0); for (int i = 0; i < text.Length; i++) SetLedCell(ledWeaponName[i], text[i], true); }
                     shownWeaponName = name;
                 }
                 int quantity = any ? qty : int.MinValue;
@@ -4952,7 +4918,7 @@ namespace SuperBuccaneerS1A
                     shownQty = quantity;
                 }
             }
-            catch (Exception e) { Debug.LogWarning("[Buccaneer] overhead displays: " + e.Message); overheadNext = Time.time + 5f; }
+            catch (Exception e) { if (!overheadWarned) Debug.LogWarning("[Buccaneer] overhead displays: " + e.Message); overheadWarned = true; overheadNext = Time.time + 5f; }
             if (powerNeedle)
                 powerNeedle.localRotation = powerNeedleRest * Quaternion.AngleAxis((PowerShown - .5f) * 2f * powerNeedleSweep, powerNeedleAxis);
         }
@@ -5408,7 +5374,7 @@ namespace SuperBuccaneerS1A
             bool want = viewed && BayCameraAllowed && !bayCamFailed && Time.time < bayCamUntil && bayCamMount && bayCamTexture;
             if (want != bayCamOn) SetBayCamera(want);
             if (want) UpdateBayCamMask();
-            if (want || !viewed || Time.time < bayScreenNext) return;
+            if (want || !viewed || CellsCovered || Time.time < bayScreenNext) return;
             bayScreenNext = Time.time + StoresReadoutSeconds;
             try
             {
@@ -5439,7 +5405,7 @@ namespace SuperBuccaneerS1A
                 for (int i = 0; i < text.Length; i++) SetLedCell(bayScreenName[i], text[i], true);
                 ShowNumber(bayScreenQty, left);
             }
-            catch (Exception e) { Debug.LogWarning("[Buccaneer] bay screen: " + e.Message); bayScreenNext = Time.time + 5f; }
+            catch (Exception e) { if (!bayScreenWarned) Debug.LogWarning("[Buccaneer] bay screen: " + e.Message); bayScreenWarned = true; bayScreenNext = Time.time + 5f; }
         }
 
         // 1.1.1 performance: called only in this aircraft's cockpit view; "snap" (the frame the view is entered) shows the

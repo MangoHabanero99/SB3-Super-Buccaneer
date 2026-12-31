@@ -19,6 +19,10 @@ The release is a single BepInEx plugin, `SuperBuccaneer.Runtime.dll`, published 
 | `AiLow`: the AI's low flight. `AiLowLaw` picks the height, `TfrLaw` and `TfrCore` hold it, and `SB3ControlsFilter`, the SB-3's own version of the game's `ControlsFilter`, applies it for an SB-3 flown by the AI. Nothing in the game is patched | [`src/SuperBuccaneerAiLow.cs`](src/SuperBuccaneerAiLow.cs), [`AiLowLaw`](src/SuperBuccaneerAiLowLaw.cs), [`TfrLaw`](src/SuperBuccaneerTfrLaw.cs), [`TfrCore`](src/SuperBuccaneerTfrCore.cs), [`ControlsFilter`](src/SuperBuccaneerControlsFilter.cs) |
 | `FactoryStock`: SB-3s from A-19 factories, and PALA's own in Cold Front (host only, settings in the config) | [`src/SuperBuccaneerFactoryStock.cs`](src/SuperBuccaneerFactoryStock.cs) |
 | `CockpitCamera`: the cockpit on the game's cockpit camera while you look from it | [`src/SuperBuccaneerCockpitCamera.cs`](src/SuperBuccaneerCockpitCamera.cs) |
+| `DropOrder`: weapons of one kind leave the outer pylons first and the bomb bay last | [`src/SuperBuccaneerDropOrder.cs`](src/SuperBuccaneerDropOrder.cs) |
+| `FactionMarks`: the logo of the side you fly for, on the skins both factions share | [`src/SuperBuccaneerFactionMarks.cs`](src/SuperBuccaneerFactionMarks.cs) |
+| `SkinTrim`: the gloss map and metal trim that go with each skin | [`src/SuperBuccaneerSkinTrim.cs`](src/SuperBuccaneerSkinTrim.cs) |
+| `AimCircle`: the AGR-50's circle on the 3D HUD | [`src/SuperBuccaneerAimCircle.cs`](src/SuperBuccaneerAimCircle.cs) |
 | `SpawnRealign`: puts the airframe back in place on a spawn's first physics steps | [`src/SuperBuccaneerSpawnRealign.cs`](src/SuperBuccaneerSpawnRealign.cs) |
 | `GameCompat`: game 0.35 compatibility | [`src/SuperBuccaneerCompat.cs`](src/SuperBuccaneerCompat.cs) |
 | `SuperBuccaneerS1A.Plugin`: the BepInEx plugin (`superbuccaneer.sb3`) | [`src/SuperBuccaneerPlugin.cs`](src/SuperBuccaneerPlugin.cs) |

@@ -128,6 +128,10 @@ namespace SuperBuccaneerS1A
         }
 
         const string SoundDonor = "trainer", ReheatDonor = "FastBomber1";      // engine and air sounds: the T/A-30 Compass; reheat: the AB-4's first engine, as on the A-55B (pilot, 2026-12-25)
+        // Sound of the Speys (pilot, 2026-12-30: deeper than the Compass, more rumble, and "when the afterburner turns on, you can barely hear the audio change"). Measured on the game's clips: the common
+        // cockpit reheat is a 94 Hz hum, 0.8 dBA over the engines; the FS-12's roar, inside as well as outside, is 6. The outside airflow is at full instead of the Compass's 0.8.
+        const string ReheatRoar = "Fighter1"; public const float SpeyPitch = .87f, FlightVolume = 1f, ReheatVolume = 1f,
+            ReheatVolumeInside = .65f, MuffledAbove = 500f;      // Hz. Inside the roar is muffled, as through the cockpit wall: +1.0 dBA, stock planes +0.4 to +1.4 (pilot, 2026-12-30: "stock ... more low-key"; chose this one by ear)
 
         // Stock aircraft to copy the canopy glass maps, nozzle glow and terrain warning from, by key: the first that has it.
         static readonly string[] DonorKeys = { "trainer", "UFO", "Fighter1" };
@@ -148,6 +152,17 @@ namespace SuperBuccaneerS1A
         }
 
         /// <summary>An aircraft definition by its key; null while the encyclopedia is not loaded or has none.</summary>
+        // Asking for the game's lists before its menu has loaded them writes an error to the log each time (B5).
+        static bool listsLoaded;
+        internal static bool ListsLoaded
+        {
+            get
+            {
+                if (listsLoaded) return true;
+                var loader = Type.GetType("Encyclopedia, Assembly-CSharp", false)?.GetField("loader", AnyStatic)?.GetValue(null); var loaded = loader?.GetType().GetProperty("IsLoaded");
+                return listsLoaded = loaded == null || (bool)loaded.GetValue(loader, null);
+            }
+        }
         internal static UnityEngine.Object AircraftBy(string jsonKey)
         {
             var instance = Type.GetType("Encyclopedia, Assembly-CSharp", false)?.GetProperty("i", AnyStatic)?.GetValue(null, null);
@@ -224,10 +239,14 @@ namespace SuperBuccaneerS1A
             if (fresh && self)
             {
                 foreach (var name in AircraftScalars) Set(aircraft, name, Fld(type, name)?.GetValue(self));
+                foreach (var name in new[] { "turbineAirBasePitch", "turbineAirPitchRange" }) Set(aircraft, name, Get<float>(self, name) * SpeyPitch);
+                Set(aircraft, "flightSoundVolume", FlightVolume);
                 foreach (var name in AircraftClips) Set(aircraft, name, Fld(type, name)?.GetValue(self));
             }
 
             var nozzleType = type.Assembly.GetType("JetNozzle", false);
+            var roarOf = StockAircraft(aircraft, ReheatRoar); var roarBurners = roarOf && nozzleType != null ? Get<Array>(roarOf.GetComponentInChildren(nozzleType, true), "afterburners") : null;
+            var roar = roarBurners != null && roarBurners.Length != 0 ? Get<AudioClip>(roarBurners.GetValue(0), "exteriorSound") : null;
             var nozzles = new System.Collections.Generic.List<object>();
             if (jets != null)
             {
@@ -236,8 +255,10 @@ namespace SuperBuccaneerS1A
                     if (!jet) continue;
                     Build(jet, jet.transform, jetOf, "turbineSpoolAudio");
                     Build(jet, jet.transform, jetOf, "turbineIntakeAudio");
-                    foreach (var name in new[] { "interiorSpoolSound", "exteriorSpoolSound", "turbineAudioBasePitch", "turbineAudioPitchRange", "turbineAudioVolume" })
+                    foreach (var name in new[] { "interiorSpoolSound", "exteriorSpoolSound", "turbineAudioVolume" })
                         Copy(jet, jetOf, name);
+                    // the prefab's own pitches (1 and 1, from the donor plane) stood here until 1.4.4: a whine 40 % above the Compass's
+                    if (jetOf != null) foreach (var name in new[] { "turbineAudioBasePitch", "turbineAudioPitchRange" }) Set(jet, name, Get<float>(jetOf, name) * SpeyPitch);
                     var own = Get<Array>(jet, "nozzles");
                     if (own != null) foreach (var nozzle in own) if (nozzle != null && !nozzles.Contains(nozzle)) nozzles.Add(nozzle);
                 }
@@ -262,6 +283,7 @@ namespace SuperBuccaneerS1A
                     var ownClip = Get<AudioSource>(burner, "source")?.clip;
                     foreach (var name in new[] { "interiorSound", "exteriorSound" })
                     {
+                        if (roar) { Set(burner, name, roar); continue; }
                         if (Get<AudioClip>(burner, name)) continue;
                         if (ownClip) Set(burner, name, ownClip); else Copy(burner, burnerOf, name);
                     }
@@ -275,7 +297,7 @@ namespace SuperBuccaneerS1A
                         burnerSource.clip = Get<AudioClip>(burner, "exteriorSound");
                         if (burnerSource.clip && burnerSource.loop && burnerSource.isActiveAndEnabled) burnerSource.Play();
                     }
-                    Copy(burner, burnerOf, "afterburnerVolume");
+                    Set(burner, "afterburnerVolume", ReheatVolume);
                 }
                 // 0.35 has no stock material "engineglow_blue", the SB-3 nozzle glow particles' material
                 var glow = Get<ParticleSystem>(nozzle, "glow");
@@ -289,9 +311,23 @@ namespace SuperBuccaneerS1A
                     }
             }
             if (built.Count != 0 || missing != 0)
-                Debug.Log("[Buccaneer] 0.35 audio repair: built " + built.Count + " sources from " + SoundDonor + ", reheat " + ReheatDonor +
+                Debug.Log("[Buccaneer] 0.35 audio repair: built " + built.Count + " sources from " + SoundDonor + ", reheat " + ReheatDonor + (roar ? " with " + roar.name : ", its own sound: no roar from " + ReheatRoar) +
                     (missing != 0 ? "; " + missing + " not found there" : "") + ".");
             return built;
+        }
+
+        /// <summary>The game has one reheat volume for both views; ours follows the view. Called when the cockpit view of this aircraft is entered or left.</summary>
+        public static void ReheatFor(Component[] jets, bool inside)
+        {
+            if (jets != null) foreach (var jet in jets) if (jet && Get<Array>(jet, "nozzles") is Array nozzles)
+                foreach (var nozzle in nozzles) if (nozzle != null && Get<Array>(nozzle, "afterburners") is Array burners)
+                    foreach (var burner in burners)
+                    {
+                        Set(burner, "afterburnerVolume", inside ? ReheatVolumeInside : ReheatVolume);
+                        var source = Get<AudioSource>(burner, "source"); if (!source) continue;      // alone on its object: the filter reaches no other sound
+                        if (!source.TryGetComponent<AudioLowPassFilter>(out var wall)) { if (!inside) continue; wall = source.gameObject.AddComponent<AudioLowPassFilter>(); wall.cutoffFrequency = MuffledAbove; }
+                        wall.enabled = inside;
+                    }
         }
 
         // Start: the game's Awakes register sources for doppler whether they are set or not; add ours once and drop the nulls.

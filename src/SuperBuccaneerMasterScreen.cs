@@ -47,7 +47,7 @@ namespace SuperBuccaneerS1A
         // what the page shows; Read fills it
         float fuel, throttle, heat; string clock = "--:--:--", mass = "--", twr = "--";
         readonly float[] thrust = new float[2], thrustShare = new float[2], rpm = new float[2]; readonly string[] state = { "--", "--" };
-        sealed class Station { public string name, store = "EMPTY"; public int rounds; public bool mounted, counted, beside; public int set, shown = int.MinValue; public string shownStore; public ScreenPage.Line title, load; public ScreenPage.Paint box; }
+        sealed class Station { public string name, store = "EMPTY"; public int rounds; public bool mounted, counted, beside, lost; public int set, shown = int.MinValue; public string shownStore; public ScreenPage.Line title, load; public ScreenPage.Paint box; }
         readonly List<Station> stations = new List<Station>(); int[] stationOf = new int[0];
 
         ScreenPage page; BootTerminal boot; Transform radarPart, midPart; bool built, failed, found, blue; float nextText, nextStores, nextFind, firstFind = -1f;
@@ -161,25 +161,28 @@ namespace SuperBuccaneerS1A
                 if (beside) foreach (int k in new[] { i - 1, i }) stations[k].name = stations[k].name.Replace(" Wing Pylon", "");      // half a row wide
             }
         }
+        FieldInfo fPart; bool Gone(object point) { if (fPart == null) fPart = Up(point.GetType(), "part"); return systems.SectionGone(FastRead.Object(fPart, point) as Component); }      // the pylon left with its section
         void ReadStores()
         {
             if (sets == null || !manager) return;
             weaponsAt = weaponsAt ?? Get(manager, "HardpointsIndexes") as IDictionary;
             foreach (var s in stations)
             {
-                s.mounted = s.counted = false; s.rounds = 0; s.store = "EMPTY";
+                s.mounted = s.counted = s.lost = false; s.rounds = 0; s.store = "EMPTY";
                 {
                     var set = sets[s.set]; if (fMount == null) { fMount = Up(set.GetType(), "mount"); fHardpoints = Up(set.GetType(), "hardpoints"); }
+                    var points = FastRead.Object(fHardpoints, set) as IList; if (points != null && points.Count > 0) { s.lost = true; foreach (var p in points) if (p != null && !Gone(p)) { s.lost = false; break; } }
+                    if (s.lost) { s.store = "LOST"; continue; }
                     object value = fMount?.GetValue(set); if (value != null && !(value is UnityEngine.Object)) { fMountWeapon = fMountWeapon ?? Up(value.GetType(), "WeaponMount"); value = fMountWeapon?.GetValue(value); }
                     if (!(value is UnityEngine.Object mount) || !mount) continue;
                     if (fInfo == null) { fInfo = Up(mount.GetType(), "info"); fMountName = Up(mount.GetType(), "mountName"); }
                     var info = FastRead.Object(fInfo, mount) as UnityEngine.Object; if (info && fShort == null) fShort = Up(info.GetType(), "shortName");
                     string name = info ? FastRead.Object(fShort, info) as string : null; if (string.IsNullOrEmpty(name)) name = FastRead.Object(fMountName, mount) as string;
                     s.mounted = true; s.store = string.IsNullOrEmpty(name) ? "STORE" : name;
-                    if (!(FastRead.Object(fHardpoints, set) is IList points) || weaponsAt == null) continue;
+                    if (points == null || weaponsAt == null) continue;
                     foreach (var p in points)
                     {
-                        if (p == null) continue; if (fIndex == null) fIndex = Up(p.GetType(), "HardpointIndex");
+                        if (p == null || Gone(p)) continue; if (fIndex == null) fIndex = Up(p.GetType(), "HardpointIndex");
                         int at = FastRead.Int(fIndex, p, -1); if (!weaponsAt.Contains(at) || !(weaponsAt[at] is IList weapons)) continue;
                         foreach (var w in weapons) if (w is Component c && c) { if (fAmmo == null) fAmmo = Up(c.GetType(), "ammo"); s.counted = true; s.rounds += FastRead.Int(fAmmo, c, 0); }
                     }
@@ -331,15 +334,15 @@ namespace SuperBuccaneerS1A
         {
             foreach (var s in stations)
             {
-                int now = !s.mounted ? -2 : !s.counted ? -1 : s.rounds; if (now == s.shown && s.store == s.shownStore) continue; s.shown = now; s.shownStore = s.store;      // new words only when something changed
-                bool loaded = s.mounted && (!s.counted || s.rounds > 0); var colour = !s.mounted ? ScreenPage.Dim : loaded ? ScreenPage.Bright : ScreenPage.Amber;
-                page.Write(s.load, !s.mounted ? "EMPTY" : s.counted ? s.store.ToUpperInvariant() + "  x" + s.rounds.ToString(CultureInfo.InvariantCulture) : s.store.ToUpperInvariant(), s.mounted ? colour : ScreenPage.Label);
-                page.Colour(s.box, s.mounted && !loaded ? ScreenPage.Amber : ScreenPage.Dim);
+                int now = s.lost ? -3 : !s.mounted ? -2 : !s.counted ? -1 : s.rounds; if (now == s.shown && s.store == s.shownStore) continue; s.shown = now; s.shownStore = s.store;      // new words only when something changed
+                bool loaded = s.mounted && (!s.counted || s.rounds > 0); var colour = s.lost ? ScreenPage.Amber : !s.mounted ? ScreenPage.Dim : loaded ? ScreenPage.Bright : ScreenPage.Amber;
+                page.Write(s.load, s.lost ? "LOST" : !s.mounted ? "EMPTY" : s.counted ? s.store.ToUpperInvariant() + "  x" + s.rounds.ToString(CultureInfo.InvariantCulture) : s.store.ToUpperInvariant(), s.mounted || s.lost ? colour : ScreenPage.Label);
+                page.Colour(s.box, s.lost || s.mounted && !loaded ? ScreenPage.Amber : ScreenPage.Dim);
             }
             for (int i = 0; i < marks.Length; i++)
             {
                 int set = (int)Marks[i].x; if (set >= stationOf.Length) continue;
-                var s = stations[stationOf[set]]; page.Colour(marks[i], !s.mounted ? new Color(.16f, .42f, .24f) : !s.counted || s.rounds > 0 ? ScreenPage.Bright : ScreenPage.Amber);
+                var s = stations[stationOf[set]]; page.Colour(marks[i], s.lost ? ScreenPage.Amber : !s.mounted ? new Color(.16f, .42f, .24f) : !s.counted || s.rounds > 0 ? ScreenPage.Bright : ScreenPage.Amber);
             }
         }
 

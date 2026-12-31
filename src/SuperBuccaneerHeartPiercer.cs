@@ -48,7 +48,7 @@ namespace SuperBuccaneerS1A
         static bool seaResolved;
 
         Component missile;
-        object motor;
+        Array stages;
         Transform owner;
         Rigidbody body, ownerBody;
         Vector3 mouthLocal;
@@ -95,12 +95,12 @@ namespace SuperBuccaneerS1A
             {
                 missile = FindMissile();
                 if (!missile || !Bind(missile)) { failed = true; return; }
-                if (motorsField.GetValue(missile) is Array motors && motors.Length > 0) motor = motors.GetValue(0);
+                stages = motorsField.GetValue(missile) as Array;
             }
-            if (topSpeedMach > 0f && motor != null && topSpeedField != null)
+            if (topSpeedMach > 0f && stages != null && topSpeedField != null)
             {
                 float h = transform.position.y - SeaY(missile);
-                FastWrite.Float(topSpeedField, motor, topSpeedMach * Mathf.Max(340f - .005f * h, 290f));
+                foreach (var stage in stages) FastWrite.Float(topSpeedField, stage, topSpeedMach * Mathf.Max(340f - .005f * h, 290f));
             }
             if (lit) return;
             if (!started)

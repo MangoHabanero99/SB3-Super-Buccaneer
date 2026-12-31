@@ -9,7 +9,7 @@ using BepInEx;
 
 namespace SuperBuccaneerS1A
 {
-    [BepInPlugin(Guid, "Super Buccaneer S.1A", ReleaseInfo.Version)]
+    [BepInPlugin(Guid, "SB-3 Super Buccaneer", ReleaseInfo.Version)]
     [BepInDependency("com.nikkorap.blueprinter", BepInDependency.DependencyFlags.HardDependency)]
     // The old three-file install (loader + runtime + loose .nobp) would load a second SuperBuccaneer.Runtime assembly.
     [BepInIncompatibility("local.superbuccaneer.s1a.loader")]
@@ -39,8 +39,8 @@ namespace SuperBuccaneerS1A
                 "Loudness in percent of the SB-3's own pulsing tone while a radar has you locked. 0 is silent, 100 is normal, 200 is twice as loud. The game's own warnings are not changed.",
                 new BepInEx.Configuration.AcceptableValueRange<int>(0, 200)));
             bool found = typeof(Plugin).Assembly.GetManifestResourceInfo(ReleaseInfo.Package) != null;
-            if (found) Logger.LogInfo($"Super Buccaneer S.1A {ReleaseInfo.Version}: runtime loaded, package {ReleaseInfo.Package} embedded.");
-            else Logger.LogError($"Super Buccaneer S.1A {ReleaseInfo.Version}: embedded package {ReleaseInfo.Package} is missing.");
+            if (found) Logger.LogInfo($"SB-3 Super Buccaneer {ReleaseInfo.Version}: runtime loaded, package {ReleaseInfo.Package} embedded.");
+            else Logger.LogError($"SB-3 Super Buccaneer {ReleaseInfo.Version}: embedded package {ReleaseInfo.Package} is missing.");
         }
 
         // What has to wait until Blueprinter has put the SB-3 in the encyclopedia (GameCompat), which happens after the
@@ -54,6 +54,7 @@ namespace SuperBuccaneerS1A
             if (UnityEngine.Time.unscaledTime < nextCheck) return;
             nextCheck = UnityEngine.Time.unscaledTime + 2f;
             Systems.RwrLight = rwrLight.Value; Systems.RwrVolume = rwrVolume.Value / 100f;
+            if (!GameCompat.ListsLoaded) return;
             if (!renamedFailed)
             {
                 try { GameCompat.FillRenamedAssets(); }

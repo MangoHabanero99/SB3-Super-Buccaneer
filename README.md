@@ -36,7 +36,7 @@ To update, replace the old `SB-3_Super_Buccaneer_<version>.dll` with the new one
 The single DLL holds the aircraft's code and its Blueprinter package. Blueprinter finds the package inside the DLL when the game loads. Check `BepInEx\LogOutput.log` or `Player.log` for:
 
 ```
-Super Buccaneer S.1A 1.4.3: runtime loaded, package SuperBuccaneerS1A_1.4.3.nobp embedded.
+SB-3 Super Buccaneer 1.4.4: runtime loaded, package SuperBuccaneerS1A_1.4.4.nobp embedded.
 ```
 
 ## What's in it
@@ -54,12 +54,12 @@ Super Buccaneer S.1A 1.4.3: runtime loaded, package SuperBuccaneerS1A_1.4.3.nobp
   - Warnings: MSL missile-warning panels, an RWR lamp with a lock tone, and engine fire lamps. The RWR lamp can be turned off and the tone's volume set (0 to 200 %) under `Radar warning (RWR)` in `BepInEx\config\superbuccaneer.sb3.cfg`. The screens turn blue when the nose breaks off.
 - **Fuel:** 6,000 kg internal.
 - **Lights and markings:** green formation light strips like the stock jets' (lit with the gear down or by the nav-light key), static dischargers, and service stencils on every livery.
-- **Liveries:** twelve, picked at random like the stock aircraft's.
+- **Liveries:** thirteen, picked at random like the stock aircraft's.
   - PALA: Digital Navy, Black, Desert Stripe, Night Fighter.
   - BDF: Grey/Green Camouflage, Navy Camouflage, Night Fighter, Desert Digital.
-  - Both factions: Pink Digital, Tiger Stripe, Alpine Splinter, Woodland Stalker.
+  - Both factions: Pink Digital, Tiger Stripe, Alpine Splinter, Woodland Stalker, Bare Metal. These carry the logo of the side you fly for.
 - **AI:** AI pilots fly the SB-3 fast and low, about 30 m over the ground on the way to and from targets, and climb when an attack needs height. The game's own AI still picks targets and weapons, and flies takeoff and landing.
-- **Bases:** spawns from hangars (large and underground ones too), revetments, shelters and the deck of the Hyperion Class Carrier. It takes off from the ramp and lands on the arrestor cables with its tail hook, which is fitted by default and takes the livery's colour. The hook drops by itself on approach with the gear down, below 400 km/h.
+- **Bases:** spawns from hangars (large and underground ones too), revetments, shelters and the deck of the Hyperion Class Carrier. It takes off from the ramp and lands on the arrestor cables with its tail hook, which is fitted by default when you start from that ship and takes the livery's colour. The hook drops by itself on approach with the gear down, below 400 km/h.
 - **Missions:** *SB-3 Carrier Landing [EASY]* and *[HARD]* in the game's Missions list, single player.
 - **Stock in missions:** each A-19 Brawler a factory finishes also gives its side one SB-3, and in Cold Front two PALA factories build it. Under `Aircraft stock` in `BepInEx\config\superbuccaneer.sb3.cfg` you can turn this off (`SB-3s in missions`), choose the side for each map, and set the build time in Cold Front. The host's settings count, from the next mission. Free flights always have the SB-3.
 

@@ -252,6 +252,7 @@ namespace SuperBuccaneerS1A
                 if (m != null) shake = (Action<float, float>)Delegate.CreateDelegate(typeof(Action<float, float>), aircraft, m); else Debug.LogWarning("[Buccaneer] overspeed: no ShakeAircraft in this game version, so no shake.");
             }
             FastWrite.Float(limit, gauge, At(FastRead.Float(density, aircraft, SeaDensity)));
+            AimCircle.Step(aircraft);      // on both HUDs, for the local pilot only
         }
         // both HUDs stay loaded, so only the one in use shakes the view
         void FixedUpdate()

@@ -29,7 +29,8 @@ namespace SuperBuccaneerS1A
         internal Systems systems; internal Component aircraft; internal Rigidbody body;
         public const string TailSection = "Aft fuselage section";      // the hook hangs under it
         Transform store; Vector3 restPos; Quaternion restRot; bool haveRest;      // the hook's store and its place on the tail section
-        Component hook; Transform tip; bool failed, held; float nextLook, nextFind; Vector3 before; bool haveBefore;
+        public const string HookPoint = "Tail hook hardpoint";      // the hardpoint's node, on the root
+        Component hook; Transform tip, hookPoint; bool failed, held; float nextLook, nextFind; Vector3 before; bool haveBefore;
         static Type hookType; static FieldInfo fDeployed, fAmount, fHooked, fTip, fGear, fAlt, fSpeed, fRemote, fHud, fHudAircraft, fReport; static MethodInfo report;
 
         /// <summary>The nose-up torque for this step: braking (m/s2, backwards along the deck) times mass times the hook tip's depth under the
@@ -55,6 +56,45 @@ namespace SuperBuccaneerS1A
             hookType = type;
         }
 
+        // 1.4.4 (pilot, 2026-12-29: "make the tailhook off by default unless you spawn on the Hyperion class carrier"). The game keeps one default loadout an aircraft, and the last one flown, so
+        // the plane in the selection menu sets the hook itself, once, for the base it stands on; the player may still change it. AI planes choose their own stores (the game always hooks them).
+        internal const string HookBase = "FleetCarrier1", HookSet = "Tail Hook";      // FleetCarrier1: the Hyperion
+        static FieldInfo fPreview, fSelector, fBase, fUnit, fDefinition, fKey, fSelectors, fManager, fSets; static MethodInfo getValue, setValue, updateWeapons; static Type menuType;
+        /// <summary>The names of the game's menu this needs; throws where one is gone (checked by the editor's Verify).</summary>
+        public static void BindMenu(Assembly asm)
+        {
+            if (menuType != null) return;
+            var menu = asm.GetType("AircraftSelectionMenu", true); var selector = asm.GetType("LoadoutSelector", true); var one = asm.GetType("WeaponSelector", true); var air = asm.GetType("Aircraft", true); var mount = asm.GetType("WeaponMount", true);
+            fPreview = Need(menu, "previewAircraft"); fSelector = Need(menu, "loadoutSelector"); fBase = Need(menu, "airbase"); fUnit = Need(asm.GetType("Airbase", true), "attachedUnit"); fDefinition = Need(asm.GetType("Unit", true), "definition"); fKey = Need(asm.GetType("UnitDefinition", true), "jsonKey");
+            fSelectors = Need(selector, "weaponSelectors"); fManager = Need(air, "weaponManager"); fSets = Need(asm.GetType("WeaponManager", true), "hardpointSets"); getValue = Method(one, "GetValue"); setValue = Method(one, "SetValue", mount); updateWeapons = Method(selector, "UpdateWeapons", typeof(bool)); menuType = menu;
+        }
+        static MethodInfo Method(Type t, string n, params Type[] takes) => t.GetMethod(n, Any, null, takes, null) ?? throw new Exception(t.Name + "." + n + " not found");
+        /// <summary>The option of the hook's set for a base: the hook on the Hyperion, else none.</summary>
+        public static UnityEngine.Object HookFor(string baseKey, System.Collections.IEnumerable options)
+        {
+            if (baseKey == HookBase) foreach (var o in options) if (o is UnityEngine.Object m && m) return m;
+            return null;
+        }
+        /// <summary>Called once for the plane in the selection menu, by Systems.HoldPreview.</summary>
+        internal static void ForBase(Component plane)
+        {
+            try
+            {
+                BindMenu(plane.GetType().Assembly);
+                foreach (var menu in FindObjectsOfType(menuType))      // the menu has no singleton; looked for once a preview, never in flight
+                {
+                    if (!ReferenceEquals(fPreview.GetValue(menu), plane)) continue;
+                    var sets = (Array)fSets.GetValue(fManager.GetValue(plane)); var selectors = (System.Collections.IList)fSelectors.GetValue(fSelector.GetValue(menu)); int i = sets.Length - 1; var set = sets.GetValue(i);
+                    if (selectors.Count != sets.Length || (string)Need(set.GetType(), "name").GetValue(set) != HookSet) throw new Exception("the hook is not the last set");
+                    var at = fBase.GetValue(menu) as UnityEngine.Object; var unit = at ? fUnit.GetValue(at) as UnityEngine.Object : null; var definition = unit ? fDefinition.GetValue(unit) as UnityEngine.Object : null;
+                    var want = HookFor(definition ? (string)fKey.GetValue(definition) : null, (System.Collections.IEnumerable)Need(set.GetType(), "weaponOptions").GetValue(set)); var now = getValue.Invoke(selectors[i], null) as UnityEngine.Object;
+                    if (now == want) return;
+                    setValue.Invoke(selectors[i], new object[] { want }); updateWeapons.Invoke(fSelector.GetValue(menu), new object[] { true }); return;
+                }
+            }
+            catch (Exception e) { Debug.LogWarning("[Buccaneer] tail hook: not set for this base: " + (e.InnerException ?? e).Message); }
+        }
+
         /// <summary>The hook is down, or on its way: the HOOK lamp.</summary>
         public bool Down => hook && (held || FastRead.Bool(fDeployed, hook));
 
@@ -71,7 +111,8 @@ namespace SuperBuccaneerS1A
             if (!hook)
             {
                 haveBefore = held = false; if (Time.time < nextFind) return; nextFind = Time.time + 1f;
-                hook = GetComponentInChildren(hookType, true); if (!hook) return;      // none fitted
+                if (!hookPoint) hookPoint = transform.Find(HookPoint);
+                hook = hookPoint ? hookPoint.GetComponentInChildren(hookType, true) : null; if (!hook) return;      // none fitted
                 tip = fTip.GetValue(hook) as Transform; FindStore(); if (TailLost()) return;
             }
             if (held) Hold();

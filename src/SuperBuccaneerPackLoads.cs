@@ -29,7 +29,7 @@ namespace SuperBuccaneerS1A
             var ours = GameCompat.AircraftBy(GameCompat.JsonKey); var prefab = ours ? Value(ours, "unitPrefab") as GameObject : null; if (!prefab) return;
             var type = Type.GetType("Encyclopedia, Assembly-CSharp", true); const BindingFlags S = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic; var game = type.GetProperty("i", S)?.GetValue(null, null);
             if (!(type.GetField("WeaponLookup", S)?.GetValue(null) is IDictionary mounts) || !(Value(game, "IndexLookup") is IList index)) return;
-            if (Loads.All(l => mounts.Contains(l.key))) return;
+            if (Loads.All(l => mounts.Contains(l.key) || !mounts.Contains(l.from))) return;      // all there, or no pack
             if (GameCompat.AircraftBy(OtherPlane) && !mounts.Contains(OthersLast) && Loads.Any(l => mounts.Contains(l.from)) && ++waited < Patience) return;
             Make(prefab, mounts, index);
         }

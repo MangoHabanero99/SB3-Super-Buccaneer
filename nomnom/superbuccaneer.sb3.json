@@ -1,7 +1,7 @@
 {
   "id": "superbuccaneer.sb3",
   "displayName": "SB-3 Super Buccaneer",
-  "description": "A PALA transonic low-level strike jet with an internal bomb bay, six wing pylons, a Pave Spike laser pod, AGR-50 Heart Piercer rockets, a bay-mounted 57mm cannon, and twelve 4K liveries. Designed to spawn at airfields on the frontline as a faster ground attacker alternative to the A-19.",
+  "description": "A PALA transonic low-level strike jet with an internal bomb bay, six wing pylons, a Pave Spike laser pod, AGR-50 Heart Piercer rockets, a bay-mounted 57mm cannon, and thirteen 4K liveries. Designed to spawn at airfields on the frontline as a faster ground attacker alternative to the A-19.",
   "tags": ["mod", "aircraft", "blueprinter", "strike"],
   "urls": [
     { "name": "info", "url": "https://github.com/MangoHabanero99/SB3-Super-Buccaneer" },
@@ -14,6 +14,19 @@
   "autoUpdateArtifacts": "True",
   "isAiAssisted": "True",
   "artifacts": [
+    {
+      "fileName": "SB-3_Super_Buccaneer_1.4.4.dll",
+      "version": "1.4.4",
+      "category": "release",
+      "type": "addon",
+      "gameVersion": "0.35.4",
+      "downloadUrl": "https://github.com/MangoHabanero99/SB3-Super-Buccaneer/releases/download/1.4.4/SB-3_Super_Buccaneer_1.4.4.dll",
+      "hash": "sha256:ec5994846d90be0d5b45d9066c603e580227d6e77692a3b9e83e5bd1bea67683",
+      "extends": { "id": "com.nikkorap.blueprinter", "version": "2.2.0" },
+      "dependencies": [
+        { "id": "com.nikkorap.blueprinter", "version": "2.2.0" }
+      ]
+    },
     {
       "fileName": "SB-3_Super_Buccaneer_1.4.3.dll",
       "version": "1.4.3",

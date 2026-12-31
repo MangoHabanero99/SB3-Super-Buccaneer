@@ -84,7 +84,7 @@ namespace SuperBuccaneerS1A
 
         void FixedUpdate()
         {
-            if (!built || !page.root.gameObject.activeSelf || !body) { haveVelocity = false; return; }
+            if (!built || !anchor || !page.root.gameObject.activeSelf || !body) { haveVelocity = false; return; }
             var v = body.velocity; float dt = Time.fixedDeltaTime;
             if (haveVelocity && dt > 0f)
             {

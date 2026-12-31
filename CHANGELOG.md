@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.4.4
+
+Requires Nuclear Option 0.35 and Blueprinter 2.2.0 or newer.
+
+New Features
+- Bare Metal skin, for both factions
+- All skins redrawn: sharper paint, thin panel lines and even rivets. Custom skins made for earlier versions no longer line up
+- Every painted skin has bare metal intake rings and leading edges, and the skins both factions share carry the logo of the side you fly for
+- New throttle quadrant and stick, and reworked side consoles, back panels, walls and dash
+- Deeper engine sound, a clearer afterburner, and a quieter radar lock tone
+- The nose breaks off with torn skin, snapped frames and a visible radar dish, and the engines have a detailed casing
+- AGR-50: new six-tube pod with a launch door on each tube
+- New loads: PAB-250LR x6 in the bomb bay, PAB-125 x4 on the inner pylons, PAB-125 x3 on the middle pylons
+
+Bug Fixes
+- Weapons of one kind leave the outer pylons first, then the middle and inner ones, and the bomb bay last
+- The random static in the cockpit is gone
+- The front pilot no longer hits the airframe when ejecting
+- The STORES page shows LOST for a pylon that has broken off
+- The gear lever flips when you use it instead of creeping along with the legs, and the pedals move properly
+- Flickering surfaces and small gaps in the cockpit and on the airframe
+- Holes shot through the wings can be seen through
+- No more errors every frame after the dash has broken away
+- The AGR-50's aiming circle on the 3D HUD has its right size, and its range ring fills with distance
+
+Balance Changes
+- AGR-50: top speed Mach 3.2 (was 3), armor penetration 2,100 (was 2,000), a 10-second motor (was 20) and slightly less agile. A full pod costs $1.3M (was $1.0M)
+- Intakes survive harder bumps, in line with the AB-4's
+- The tail hook is fitted by default only when you start from the Hyperion
+- Removed from the middle pylons: AGM-48 x3, AGM-68 x2, GPO-500 x2, PAB-250LR x2 and, with Aryx's weapon pack, PGM-400LR x1 and ARAD-45 x1
+- Removed from the outer pylons: PAB-80LR x3
+
 ## 1.4.3
 
 Requires Nuclear Option 0.35 and Blueprinter 2.2.0 or newer.

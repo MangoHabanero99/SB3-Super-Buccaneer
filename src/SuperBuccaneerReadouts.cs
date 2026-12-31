@@ -39,6 +39,7 @@ namespace SuperBuccaneerS1A
                 if (!on) return;
                 try { Build(); } catch (Exception e) { failed = true; Hide(false); if (pages != null) foreach (var p in pages) p?.root.gameObject.SetActive(false); Debug.LogWarning("[Buccaneer] readouts not built: " + e.Message); return; }
             }
+            for (int i = 0; i < 4; i++) if (!pages[i].root) { failed = true; return; }      // the display went with its wreckage (2026-12-30: 240 errors after a break-up)
             for (int i = 0; i < 4; i++) { bool show = on && (i != 3 || !systems.BayCameraOn); if (pages[i].root.gameObject.activeSelf != show) pages[i].root.gameObject.SetActive(show); }
             if (!on) return;
             bayBoot.Step(systems.BootSeconds);
@@ -47,7 +48,7 @@ namespace SuperBuccaneerS1A
             if (Time.time < next) return; next = Time.time + Systems.StoresReadoutSeconds;
             if (test) Test(); else if (ready) Draw();
         }
-        void Hide(bool hide) { foreach (var r in replaced) if (r) r.forceRenderingOff = hide; }      // not `enabled`: the game switches that on entering the cockpit
+        void Hide(bool hide) { systems.CellsCovered = hide; foreach (var r in replaced) if (r) r.forceRenderingOff = hide; }      // not `enabled`: the game switches that on entering the cockpit
 
         void Build()
         {
