@@ -21,7 +21,7 @@
       "type": "addon",
       "gameVersion": "0.35.4",
       "downloadUrl": "https://github.com/MangoHabanero99/SB3-Super-Buccaneer/releases/download/1.4.5/SB-3_Super_Buccaneer_1.4.5.dll",
-      "hash": "sha256:186897f8cfbceaffcd4611a6f451a462672f28701536abe7aafd1ab73296ee5a",
+      "hash": "sha256:1eff92f4befe03d78916f89f408193a34d48be66d2ad62e87fe80879c77f800d",
       "extends": { "id": "com.nikkorap.blueprinter", "version": "2.2.0" },
       "dependencies": [
         { "id": "com.nikkorap.blueprinter", "version": "2.2.0" }
