@@ -57,7 +57,10 @@ namespace SuperBuccaneerS1A
             this.root = root;
             var byName = new Dictionary<string, Transform>();
             foreach (var t in root.GetComponentsInChildren<Transform>(true))
-                if (!byName.ContainsKey(t.name)) byName[t.name] = t;
+            {
+                var n = t.name;      // the engine makes a new string each time it is asked
+                if (!byName.ContainsKey(n)) byName[n] = t;
+            }
             foreach (var name in DoorNames)
             {
                 if (!byName.TryGetValue(name, out var node)) continue;

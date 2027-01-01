@@ -24,6 +24,8 @@ namespace SuperBuccaneerS1A
         public int[] engineOf = new int[0];
         public Quaternion[] rest = new Quaternion[0];      // local rotation at the modelled (closed) pose
         public float[] openSign = new float[0];            // +1 or -1: the local X turn that opens it
+        // 1.4.5: the shipped plane has the petals as a few meshes with an "open" shape (editor, DrawMerge.Opening) and no hinges
+        public SkinnedMeshRenderer[] shapes = new SkinnedMeshRenderer[0]; public int[] shapeEngine = new int[0];      // full at reheatOpen
         public float reheatOpen = 19.46f;                  // deg at full reheat (Blender: the largest opening clear of the fuselage)
         // exit inner radius at the closed pose and its growth per degree, per engine (editor measurement); the plume's width
         // follows ExitScale
@@ -79,6 +81,7 @@ namespace SuperBuccaneerS1A
                 float deg = Opening(reheat);
                 if (!float.IsNaN(shown[e]) && Mathf.Abs(deg - shown[e]) < .02f) continue;
                 shown[e] = deg;
+                for (int i = 0; i < shapes.Length; i++) if (shapeEngine[i] == e && shapes[i]) shapes[i].SetBlendShapeWeight(0, 100f * Mathf.Clamp01(deg / Mathf.Max(reheatOpen, .01f)));
                 for (int i = 0; i < hinges.Length; i++)
                     if (engineOf[i] == e && hinges[i]) hinges[i].localRotation = rest[i] * Quaternion.AngleAxis(openSign[i] * deg, Vector3.right);
             }

@@ -377,9 +377,11 @@ namespace SuperBuccaneerS1A
             ("canopy_int", new[] { "_Cracks_Tiling", "_Cracked_Amount", "_Grime_Tiling" }),     // our panes' UV0 has its own density
         };
 
+        static System.Collections.Generic.HashSet<Material> filled;      // our glass once it has been gone through: every SB-3 shares it, so the next plane has nothing to fill
         public static void FillStockTextures(Component aircraft)
         {
-            if (!aircraft) return;
+            if (!aircraft || filled != null && System.Linq.Enumerable.All(filled, m => m)) return;
+            var glass = new System.Collections.Generic.HashSet<Material>(); bool all = true;
             int slots = 0, materials = 0;
             var donorNames = new System.Collections.Generic.HashSet<string>();
             foreach (var (shaderName, keep) in FillFromStockShaders)
@@ -395,13 +397,13 @@ namespace SuperBuccaneerS1A
                     }
                     if (donor) break;
                 }
-                if (!donor) continue;
+                if (!donor) { all = false; continue; }
                 var seen = new System.Collections.Generic.HashSet<Material>();
                 foreach (var renderer in aircraft.GetComponentsInChildren<Renderer>(true))
                     foreach (var m in renderer.sharedMaterials)
                     {
                         if (!m || !m.shader || !seen.Add(m) || m.shader.name.IndexOf(shaderName, StringComparison.OrdinalIgnoreCase) < 0) continue;
-                        int filled = 0;
+                        int filled = 0; glass.Add(m);
                         foreach (var property in donor.GetTexturePropertyNames())
                         {
                             if (!m.HasProperty(property) || m.GetTexture(property) || !donor.GetTexture(property)) continue;
@@ -418,6 +420,7 @@ namespace SuperBuccaneerS1A
                             if (m.HasProperty(property) && Array.IndexOf(keep, property) < 0) m.SetVector(property, donor.GetVector(property));
                     }
             }
+            if (all) filled = glass;
             if (slots != 0) Debug.Log("[Buccaneer] 0.35 stock textures: filled " + slots + " empty slots (and took the stock values) on " + materials + " materials from " + string.Join(", ", donorNames) + ".");
         }
         internal const string JsonKey = "SuperBuccaneerS1A_Local";

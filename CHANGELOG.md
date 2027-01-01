@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.4.5
+
+Requires Nuclear Option 0.35 and Blueprinter 2.2.0 or newer.
+
+Bug Fixes
+- Multiplayer slowdown: an SB-3 flying near you used to cost about twice as much frame time as the average stock jet. Now it costs about 1.4 times, so most of the extra cost is gone. With eight of them nearby, our test PC went from about 130 to 155 FPS
+- Servers: the work for each SB-3 went from about 1.7 times the average stock jet's to about 1.2 times
+- The struts that stuck out inside both engine nozzles are gone
+
 ## 1.4.4
 
 Requires Nuclear Option 0.35 and Blueprinter 2.2.0 or newer.

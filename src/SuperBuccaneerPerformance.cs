@@ -192,6 +192,9 @@ namespace SuperBuccaneerS1A
         static bool hooked;
         static readonly Plane[] planes = new Plane[6];
 
+        /// <summary>A server without a screen (the game's own GameManager.IsHeadless test).</summary>
+        internal static readonly bool Headless = SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null;
+
         internal static void Hook()
         {
             if (hooked) return;
@@ -226,6 +229,7 @@ namespace SuperBuccaneerS1A
         // whose padded frustum it touches. 1 (always relevant) when no camera record exists, so a failure shows everything.
         internal static float ScreenHeight(Vector3 centre, float radius, int layerMask)
         {
+            if (Headless) return 0f;      // no camera ever draws there, and "no record" below means near
             if (!hooked) return 1f;
             View[] views; int count;
             // During rendering of the current frame the list being filled is the freshest complete view of the scene only

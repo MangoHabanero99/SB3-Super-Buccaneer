@@ -95,7 +95,7 @@ namespace SuperBuccaneerS1A
                     if (d is Component c && c && !found.Contains(c)) found.Add(c);
             // 0.35 dropped Aircraft.targetDetectors: take every TargetDetector on the aircraft (RaiseSpotting skips those without a visual range)
             if (t.GetField("targetDetectors", Any) == null)
-                foreach (var c in aircraft.GetComponentsInChildren<Component>(true))
+                foreach (var c in aircraft.GetComponentsInChildren<MonoBehaviour>(true))
                     if (c && c.GetType().Name == "TargetDetector" && !found.Contains(c)) found.Add(c);
             return found;
         }
